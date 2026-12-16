@@ -1,1 +1,102 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    --font-sans: "IBM Plex Sans Arabic", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+  }
+}
+
+@keyframes droeAmbientOne {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.42;
+  }
+  50% {
+    transform: translate3d(-5%, 4%, 0) scale(1.06);
+    opacity: 0.56;
+  }
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.42;
+  }
+}
+
+@keyframes droeAmbientTwo {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(6%, -5%, 0) scale(1.08);
+    opacity: 0.48;
+  }
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.35;
+  }
+}
+
+@keyframes droeAmbientThree {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(0.98);
+    opacity: 0.24;
+  }
+  50% {
+    transform: translate3d(-4%, -4%, 0) scale(1.05);
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(0.98);
+    opacity: 0.24;
+  }
+}
+
+.droe-ambient-one {
+  animation: droeAmbientOne 24s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.droe-ambient-two {
+  animation: droeAmbientTwo 30s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.droe-ambient-three {
+  animation: droeAmbientThree 36s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .droe-ambient-one,
+  .droe-ambient-two,
+  .droe-ambient-three {
+    animation: none;
+  }
+}
+
+.droe-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.droe-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.droe-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+
+.droe-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}

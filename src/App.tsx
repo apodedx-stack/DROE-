@@ -1,22 +1,90 @@
+import { useEffect, useState } from 'react';
+import { AmbientBackdrop } from './components/AmbientBackdrop';
+import { ConversationsDrawer } from './components/ConversationsDrawer';
+import { ConversationView } from './components/ConversationView';
+import { MessageComposer } from './components/MessageComposer';
+import { SettingsSheet } from './components/SettingsSheet';
+import { TopBar } from './components/TopBar';
+import { WelcomeView } from './components/WelcomeView';
+import { useConversations } from './hooks/useConversations';
+import { useTheme } from './hooks/useTheme';
+import { initializeAndroidBridge } from './platform/androidBridge';
+
 export default function App() {
+  const { theme, setTheme } = useTheme();
+  const {
+    conversations,
+    activeConversationId,
+    messages,
+    input,
+    setInput,
+    isGenerating,
+    sendMessage,
+    stopGeneration,
+    startNewChat,
+    selectConversation,
+    deleteConversation,
+  } = useConversations();
+
+  const [isConversationsOpen, setIsConversationsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    void initializeAndroidBridge(theme);
+    // Run once on native Android startup
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hasMessages = messages.length > 0;
+
   return (
-    <main className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-6">
-      <div className="max-w-lg w-full border border-neutral-800 bg-neutral-900/60 rounded-xl p-8">
-        <p className="text-xs font-mono uppercase tracking-widest text-neutral-400 mb-3">
-          apodedx-stack/DROE-
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight text-white mb-2">
-          DROE
-        </h1>
-        <p className="text-neutral-300 text-base leading-relaxed mb-6">
-          DROE AI Project — Main development repository.
-        </p>
-        <div className="border-t border-neutral-800 pt-5 text-sm text-neutral-400 leading-relaxed">
-          This repository contained only <code className="text-neutral-200 font-mono">README.md</code> and{' '}
-          <code className="text-neutral-200 font-mono">.gitignore</code>. A minimal web runtime has been
-          configured so the app boots and builds in AI Studio.
-        </div>
-      </div>
-    </main>
+    <div className="relative flex h-dvh flex-col overflow-hidden bg-[#f8fafc] text-slate-900 dark:bg-[#07090f] dark:text-slate-100">
+      <AmbientBackdrop />
+
+      <TopBar
+        hasMessages={hasMessages}
+        onStartNewChat={startNewChat}
+        onOpenConversations={() => setIsConversationsOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+      />
+
+      <main className="droe-scroll relative z-10 flex flex-1 flex-col overflow-y-auto overscroll-contain">
+        {hasMessages ? (
+          <ConversationView
+            messages={messages}
+            isGenerating={isGenerating}
+          />
+        ) : (
+          <WelcomeView />
+        )}
+      </main>
+
+      <MessageComposer
+        value={input}
+        onChange={setInput}
+        onSubmit={() => {
+          void sendMessage();
+        }}
+        onStop={stopGeneration}
+        isGenerating={isGenerating}
+      />
+
+      <ConversationsDrawer
+        isOpen={isConversationsOpen}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        onClose={() => setIsConversationsOpen(false)}
+        onSelectConversation={selectConversation}
+        onDeleteConversation={deleteConversation}
+        onStartNewChat={startNewChat}
+      />
+
+      <SettingsSheet
+        isOpen={isSettingsOpen}
+        theme={theme}
+        onChangeTheme={setTheme}
+        onClose={() => setIsSettingsOpen(false)}
+      />
+    </div>
   );
 }

@@ -28,6 +28,9 @@ export class EngineManager {
     defaultProviderId?: string;
     defaultModelId?: string;
     providers?: ModelProvider[];
+    requestTimeoutMs?: number;
+    maxSessions?: number;
+    maxMessagesPerSession?: number;
   } = {}) {
     this.modelManager = new ModelManager({
       defaultProviderId: options.defaultProviderId,
@@ -54,6 +57,9 @@ export class EngineManager {
       promptManager: this.promptManager,
       streamHandler: this.streamHandler,
       errorHandler: this.errorHandler,
+      requestTimeoutMs: options.requestTimeoutMs,
+      maxSessions: options.maxSessions,
+      maxMessagesPerSession: options.maxMessagesPerSession,
     });
   }
 

@@ -17,6 +17,8 @@ export const UI_COPY = {
   assistantLabel: 'DROE',
   preparingReply: 'جاري تجهيز الرد...',
   generationStopped: 'تم إيقاف التوليد.',
+  engineConnectionError: 'تعذر الاتصال بمحرك DROE. تأكد من تشغيل الخادم واتصال الشبكة ثم أعد المحاولة.',
+  engineEmptyReplyError: 'لم يُرجع محرك DROE أي رد نصي.',
   settingsTitle: 'إعدادات DROE',
   appearanceSectionTitle: 'المظهر',
   darkModeLabel: 'الوضع الداكن',

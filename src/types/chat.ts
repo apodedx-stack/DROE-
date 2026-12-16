@@ -8,6 +8,7 @@ export interface ChatMessage {
   content: string;
   direction: TextDirection;
   timestamp: string;
+  isError?: boolean;
 }
 
 export interface Conversation {

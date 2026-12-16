@@ -1,5 +1,13 @@
 import type { EngineErrorCode, EngineErrorPayload } from '../types.ts';
 
+const SECRET_LIKE_PATTERN =
+  /(?:Bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|gh[pous]_[A-Za-z0-9]{12,})/gi;
+
+export function sanitizePublicMessage(text: string, fallback: string): string {
+  const cleaned = text.replace(SECRET_LIKE_PATTERN, '[REDACTED]').trim();
+  return cleaned || fallback;
+}
+
 export class DroeEngineError extends Error {
   public readonly code: EngineErrorCode;
   public readonly messageAr: string;
@@ -7,12 +15,20 @@ export class DroeEngineError extends Error {
   public readonly retryable: boolean;
 
   constructor(payload: EngineErrorPayload, cause?: unknown) {
-    super(payload.messageEn, cause ? { cause } : undefined);
+    const safeEn = sanitizePublicMessage(
+      payload.messageEn,
+      'An engine error occurred.'
+    );
+    const safeAr = sanitizePublicMessage(
+      payload.messageAr,
+      'حدث خطأ في محرك DROE.'
+    );
+    super(safeEn, cause ? { cause } : undefined);
     this.name = 'DroeEngineError';
     this.code = payload.code;
-    this.messageAr = payload.messageAr;
-    this.messageEn = payload.messageEn;
-    this.retryable = payload.retryable;
+    this.messageAr = safeAr;
+    this.messageEn = safeEn;
+    this.retryable = Boolean(payload.retryable);
   }
 
   public toPayload(): EngineErrorPayload {
@@ -31,7 +47,10 @@ export class ErrorHandler {
       return error.toPayload();
     }
 
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (
+      (error instanceof DOMException || error instanceof Error) &&
+      error.name === 'AbortError'
+    ) {
       return {
         code: 'ABORTED',
         messageAr: 'تم إيقاف التوليد بناءً على طلب المستخدم.',
@@ -40,24 +59,19 @@ export class ErrorHandler {
       };
     }
 
-    if (error instanceof Error && error.name === 'AbortError') {
-      return {
-        code: 'ABORTED',
-        messageAr: 'تم إيقاف التوليد بناءً على طلب المستخدم.',
-        messageEn: 'Generation was stopped by the user.',
-        retryable: false,
-      };
-    }
-
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (
+      (error instanceof DOMException || error instanceof Error) &&
+      error.name === 'TimeoutError'
+    ) {
       return {
         code: 'TIMEOUT',
-        messageAr: 'انتهت مهلة الاتصال بمزود النموذج اللغوي.',
-        messageEn: 'Timed out waiting for the language model provider.',
+        messageAr: 'انتهت المهلة الزمنية للطلب قبل اكتمال الاستجابة.',
+        messageEn: 'Request timed out before a complete response was received.',
         retryable: true,
       };
     }
 
+    // Never forward arbitrary internal Error.message or stack traces to clients
     return {
       code: 'INTERNAL_ERROR',
       messageAr: 'حدث خطأ داخلي غير متوقع في نواة المحرك.',

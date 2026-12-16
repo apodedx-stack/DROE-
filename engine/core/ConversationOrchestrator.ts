@@ -19,6 +19,9 @@ export class ConversationOrchestrator {
   private readonly promptManager: PromptManager;
   private readonly streamHandler: ResponseStreamHandler;
   private readonly errorHandler: ErrorHandler;
+  private readonly requestTimeoutMs: number;
+  private readonly maxSessions: number;
+  private readonly maxMessagesPerSession: number;
 
   constructor(deps: {
     modelManager: ModelManager;
@@ -26,19 +29,36 @@ export class ConversationOrchestrator {
     promptManager: PromptManager;
     streamHandler: ResponseStreamHandler;
     errorHandler: ErrorHandler;
+    requestTimeoutMs?: number;
+    maxSessions?: number;
+    maxMessagesPerSession?: number;
   }) {
     this.modelManager = deps.modelManager;
     this.contextManager = deps.contextManager;
     this.promptManager = deps.promptManager;
     this.streamHandler = deps.streamHandler;
     this.errorHandler = deps.errorHandler;
+    this.requestTimeoutMs = Math.max(25, deps.requestTimeoutMs ?? 60_000);
+    this.maxSessions = Math.max(10, deps.maxSessions ?? 200);
+    this.maxMessagesPerSession = Math.max(8, deps.maxMessagesPerSession ?? 48);
   }
 
   public getOrCreateSession(conversationId: string): ConversationSession {
     const cleanId = conversationId.trim() || crypto.randomUUID();
     const existing = this.sessions.get(cleanId);
     if (existing) {
+      // Refresh LRU insertion order
+      this.sessions.delete(cleanId);
+      this.sessions.set(cleanId, existing);
       return existing;
+    }
+
+    while (this.sessions.size >= this.maxSessions) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.sessions.delete(oldestKey);
     }
 
     const now = Date.now();
@@ -65,9 +85,15 @@ export class ConversationOrchestrator {
     if (!controller) {
       return false;
     }
-    controller.abort();
+    controller.abort(new DOMException('Stopped by user', 'AbortError'));
     this.activeRequests.delete(requestId);
     return true;
+  }
+
+  private trimSessionMessages(session: ConversationSession): void {
+    if (session.messages.length > this.maxMessagesPerSession) {
+      session.messages.splice(0, session.messages.length - this.maxMessagesPerSession);
+    }
   }
 
   public async runTurn(
@@ -78,10 +104,19 @@ export class ConversationOrchestrator {
     const requestId = crypto.randomUUID();
     const controller = new AbortController();
 
-    const onExternalAbort = () => controller.abort();
+    const timeoutTimer = setTimeout(() => {
+      controller.abort(new DOMException('Engine request timeout', 'TimeoutError'));
+    }, this.requestTimeoutMs);
+
+    const onExternalAbort = () => {
+      controller.abort(
+        externalSignal?.reason ?? new DOMException('Client disconnected', 'AbortError')
+      );
+    };
+
     if (externalSignal) {
       if (externalSignal.aborted) {
-        controller.abort();
+        onExternalAbort();
       } else {
         externalSignal.addEventListener('abort', onExternalAbort, { once: true });
       }
@@ -92,7 +127,36 @@ export class ConversationOrchestrator {
     try {
       const cleanMessage = this.contextManager.validateUserInput(request.message);
       const session = this.getOrCreateSession(request.conversationId);
-      const contextWindow = this.contextManager.selectContextWindow(session.messages);
+
+      const sanitizedHistory: EngineMessage[] = Array.isArray(request.history)
+        ? request.history
+            .filter(
+              (item): item is { role: 'user' | 'assistant'; content: string } =>
+                Boolean(item) &&
+                (item.role === 'user' || item.role === 'assistant') &&
+                typeof item.content === 'string' &&
+                item.content.trim().length > 0
+            )
+            .map((item) => {
+              const content = item.content.trim();
+              return {
+                id: crypto.randomUUID(),
+                role: item.role,
+                content,
+                language: this.promptManager.detectLanguage(content),
+                createdAt: Date.now(),
+              };
+            })
+        : [];
+
+      if (session.messages.length === 0 && sanitizedHistory.length > 0) {
+        session.messages.push(...sanitizedHistory);
+        this.trimSessionMessages(session);
+      }
+
+      const effectiveHistory =
+        sanitizedHistory.length > 0 ? sanitizedHistory : session.messages;
+      const contextWindow = this.contextManager.selectContextWindow(effectiveHistory);
 
       const userMsg: EngineMessage = {
         id: crypto.randomUUID(),
@@ -114,6 +178,7 @@ export class ConversationOrchestrator {
       });
 
       session.messages.push(userMsg);
+      this.trimSessionMessages(session);
       session.updatedAt = Date.now();
 
       const stream = provider.generateStream({
@@ -140,6 +205,7 @@ export class ConversationOrchestrator {
           createdAt: Date.now(),
         };
         session.messages.push(assistantMsg);
+        this.trimSessionMessages(session);
         session.updatedAt = Date.now();
       }
 
@@ -152,6 +218,7 @@ export class ConversationOrchestrator {
       callbacks.onError?.(payload);
       throw new DroeEngineError(payload, error);
     } finally {
+      clearTimeout(timeoutTimer);
       this.activeRequests.delete(requestId);
       externalSignal?.removeEventListener('abort', onExternalAbort);
     }

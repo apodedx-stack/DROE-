@@ -14,9 +14,17 @@ export function ConversationView({
 }: ConversationViewProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  const lastMessage = messages[messages.length - 1];
+  const lastContent = lastMessage?.content ?? '';
+  const showPreparingIndicator =
+    isGenerating && (!lastMessage || lastMessage.role !== 'assistant');
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, isGenerating]);
+    bottomRef.current?.scrollIntoView({
+      behavior: isGenerating ? 'auto' : 'smooth',
+      block: 'end',
+    });
+  }, [messages.length, lastContent, isGenerating]);
 
   return (
     <section
@@ -28,7 +36,7 @@ export function ConversationView({
         <ChatBubble key={message.id} message={message} />
       ))}
 
-      {isGenerating && (
+      {showPreparingIndicator && (
         <div className="flex w-full justify-end">
           <div className="rounded-2xl border border-slate-200/90 bg-white/90 px-4 py-3 text-sm text-slate-600 dark:border-white/[0.08] dark:bg-[#0d121d]/85 dark:text-slate-400 sm:px-5">
             {UI_COPY.preparingReply}

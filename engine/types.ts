@@ -86,9 +86,15 @@ export interface ModelProvider {
   generateStream(input: ProviderGenerateInput): AsyncIterable<EngineStreamChunk>;
 }
 
+export interface EngineChatHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface EngineChatRequest {
   conversationId: string;
   message: string;
+  history?: EngineChatHistoryItem[];
   providerId?: string;
   modelId?: string;
   systemPrompt?: string;

@@ -28,9 +28,27 @@ function validateSafeServerEndpoint(rawUrl: string): URL | null {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
-    if (parsed.hostname === '169.254.169.254') {
+
+    const host = parsed.hostname.toLowerCase();
+    // Block cloud metadata & unspecified hosts
+    if (
+      host === '169.254.169.254' ||
+      host.startsWith('169.254.') ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata' ||
+      host === '0.0.0.0' ||
+      host === '[::]' ||
+      host.startsWith('[fe80:')
+    ) {
       return null;
     }
+
+    // Require HTTPS in production unless connecting to local loopback runtime
+    const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+    if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:' && !isLoopback) {
+      return null;
+    }
+
     return parsed;
   } catch {
     return null;
@@ -129,6 +147,14 @@ export class OpenWeightHttpProvider implements ModelProvider {
         }),
       });
     } catch (error) {
+      if (timeoutSignal.aborted) {
+        throw new DroeEngineError({
+          code: 'TIMEOUT',
+          messageAr: 'انتهت مهلة الاتصال بمزود النموذج اللغوي.',
+          messageEn: 'Timed out waiting for the language model provider.',
+          retryable: true,
+        });
+      }
       if (input.signal.aborted) {
         throw new DroeEngineError({
           code: 'ABORTED',
@@ -179,7 +205,79 @@ export class OpenWeightHttpProvider implements ModelProvider {
     const decoder = new TextDecoder();
     let buffer = '';
 
-    for await (const rawChunk of response.body as AsyncIterable<Uint8Array>) {
+    try {
+      for await (const rawChunk of response.body as AsyncIterable<Uint8Array>) {
+        if (timeoutSignal.aborted) {
+          throw new DroeEngineError({
+            code: 'TIMEOUT',
+            messageAr: 'انتهت مهلة الاتصال بمزود النموذج اللغوي.',
+            messageEn: 'Timed out waiting for the language model provider.',
+            retryable: true,
+          });
+        }
+        if (input.signal.aborted) {
+          throw new DroeEngineError({
+            code: 'ABORTED',
+            messageAr: 'تم إيقاف التوليد بناءً على طلب المستخدم.',
+            messageEn: 'Generation was stopped by the user.',
+            retryable: false,
+          });
+        }
+
+        buffer += decoder.decode(rawChunk, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) {
+            continue;
+          }
+
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') {
+            yield {
+              type: 'done',
+              requestId: input.requestId,
+              providerId: this.id,
+              modelId: input.modelId,
+              finishReason: 'stop',
+            };
+            return;
+          }
+
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: Array<{
+                delta?: { content?: string };
+                finish_reason?: string | null;
+              }>;
+            };
+            const deltaText = parsed.choices?.[0]?.delta?.content;
+            if (typeof deltaText === 'string' && deltaText.length > 0) {
+              yield {
+                type: 'delta',
+                requestId: input.requestId,
+                providerId: this.id,
+                modelId: input.modelId,
+                delta: deltaText,
+              };
+            }
+          } catch {
+            // Ignore malformed SSE comment/keepalive frames
+          }
+        }
+      }
+    } catch (error) {
+      await response.body.cancel().catch(() => {});
+      if (timeoutSignal.aborted) {
+        throw new DroeEngineError({
+          code: 'TIMEOUT',
+          messageAr: 'انتهت مهلة الاتصال بمزود النموذج اللغوي.',
+          messageEn: 'Timed out waiting for the language model provider.',
+          retryable: true,
+        });
+      }
       if (input.signal.aborted) {
         throw new DroeEngineError({
           code: 'ABORTED',
@@ -188,50 +286,7 @@ export class OpenWeightHttpProvider implements ModelProvider {
           retryable: false,
         });
       }
-
-      buffer += decoder.decode(rawChunk, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line || !line.startsWith('data:')) {
-          continue;
-        }
-
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') {
-          yield {
-            type: 'done',
-            requestId: input.requestId,
-            providerId: this.id,
-            modelId: input.modelId,
-            finishReason: 'stop',
-          };
-          return;
-        }
-
-        try {
-          const parsed = JSON.parse(payload) as {
-            choices?: Array<{
-              delta?: { content?: string };
-              finish_reason?: string | null;
-            }>;
-          };
-          const deltaText = parsed.choices?.[0]?.delta?.content;
-          if (typeof deltaText === 'string' && deltaText.length > 0) {
-            yield {
-              type: 'delta',
-              requestId: input.requestId,
-              providerId: this.id,
-              modelId: input.modelId,
-              delta: deltaText,
-            };
-          }
-        } catch {
-          // Ignore malformed SSE comment/keepalive frames
-        }
-      }
+      throw error;
     }
 
     yield {

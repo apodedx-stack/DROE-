@@ -22,6 +22,14 @@ class TestStreamProvider implements ModelProvider {
   public readonly id = 'test-stream-provider';
   public readonly providerType = 'open-weight' as const;
   public readonly displayName = 'Test Stream Provider';
+  public readonly capturedInputs: ProviderGenerateInput[] = [];
+  private readonly chunkDelayMs: number;
+  private readonly chunks: string[];
+
+  constructor(options: { chunkDelayMs?: number; chunks?: string[] } = {}) {
+    this.chunkDelayMs = options.chunkDelayMs ?? 10;
+    this.chunks = options.chunks ?? ['مرحباً ', 'من ', 'DROE'];
+  }
 
   public isAvailable(): boolean {
     return true;
@@ -46,6 +54,8 @@ class TestStreamProvider implements ModelProvider {
   public async *generateStream(
     input: ProviderGenerateInput
   ): AsyncIterable<EngineStreamChunk> {
+    this.capturedInputs.push(input);
+
     yield {
       type: 'start',
       requestId: input.requestId,
@@ -53,12 +63,14 @@ class TestStreamProvider implements ModelProvider {
       modelId: input.modelId,
     };
 
-    const chunks = ['مرحباً ', 'من ', 'DROE'];
-    for (const part of chunks) {
+    for (const part of this.chunks) {
       if (input.signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, this.chunkDelayMs));
+      if (input.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       yield {
         type: 'delta',
         requestId: input.requestId,
@@ -259,6 +271,428 @@ test('Express /api/engine routes expose health, models, validation, and honest u
     const sseText = await streamRes.text();
     assert.ok(sseText.includes('event: error'));
     assert.ok(sseText.includes('MODEL_NOT_CONFIGURED'));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Express /api/engine/chat/stream forwards sanitized client history and streams incremental deltas', async () => {
+  const provider = new TestStreamProvider();
+  const engine = new EngineManager({
+    defaultProviderId: 'test-stream-provider',
+    defaultModelId: 'test-model-1b',
+    providers: [provider],
+  });
+
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const streamRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'history-conv-1',
+        message: 'ما اسمي؟',
+        history: [
+          { role: 'user', content: 'اسمي أحمد' },
+          { role: 'assistant', content: 'أهلاً بك يا أحمد' },
+        ],
+      }),
+    });
+
+    assert.equal(streamRes.status, 200);
+    const sseText = await streamRes.text();
+    assert.ok(sseText.includes('event: start'));
+    assert.ok(sseText.includes('event: delta'));
+    assert.ok(sseText.includes('event: done'));
+
+    assert.equal(provider.capturedInputs.length, 1);
+    const sentMessages = provider.capturedInputs[0].messages;
+    assert.equal(sentMessages.length, 4);
+    assert.equal(sentMessages[0].role, 'system');
+    assert.deepEqual(sentMessages[1], { role: 'user', content: 'اسمي أحمد' });
+    assert.deepEqual(sentMessages[2], { role: 'assistant', content: 'أهلاً بك يا أحمد' });
+    assert.deepEqual(sentMessages[3], { role: 'user', content: 'ما اسمي؟' });
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Express /api/engine/chat/stop halts in-flight stream and prevents subsequent deltas', async () => {
+  const provider = new TestStreamProvider({
+    chunkDelayMs: 40,
+    chunks: ['أول ', 'ثاني ', 'ثالث ', 'رابع ', 'خامس'],
+  });
+  const engine = new EngineManager({
+    defaultProviderId: 'test-stream-provider',
+    defaultModelId: 'test-model-1b',
+    providers: [provider],
+  });
+
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const streamRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'stop-conv-1',
+        message: 'ابدأ العد',
+      }),
+    });
+
+    assert.equal(streamRes.status, 200);
+    assert.ok(streamRes.body);
+
+    const reader = streamRes.body.getReader();
+    const decoder = new TextDecoder();
+    let collected = '';
+    let requestId = '';
+    let stopTriggered = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      collected += decoder.decode(value, { stream: true });
+
+      if (!requestId) {
+        const match = /"requestId":"([^"]+)"/.exec(collected);
+        if (match) {
+          requestId = match[1];
+        }
+      }
+
+      if (requestId && !stopTriggered && collected.includes('event: delta')) {
+        stopTriggered = true;
+        const stopRes = await fetch(`${baseUrl}/api/engine/chat/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId }),
+        });
+        assert.equal(stopRes.status, 200);
+        const stopJson = (await stopRes.json()) as { stopped: boolean };
+        assert.equal(stopJson.stopped, true);
+      }
+    }
+
+    assert.ok(stopTriggered);
+    assert.ok(collected.includes('ABORTED'));
+    assert.equal(collected.includes('خامس'), false);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Security: Rate limiting blocks excessive requests with 429 RATE_LIMITED and Retry-After', async () => {
+  const engine = new EngineManager();
+  const app = express();
+  app.use(
+    '/api/engine',
+    createEngineApiRouter(engine, {
+      chatRateLimit: { windowMs: 60_000, maxRequests: 2 },
+    })
+  );
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const r1 = await fetch(`${baseUrl}/api/engine/chat/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-1' }),
+    });
+    assert.equal(r1.status, 200);
+
+    const r2 = await fetch(`${baseUrl}/api/engine/chat/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-2' }),
+    });
+    assert.equal(r2.status, 200);
+
+    const r3 = await fetch(`${baseUrl}/api/engine/chat/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-3' }),
+    });
+    assert.equal(r3.status, 429);
+    assert.ok(r3.headers.get('retry-after'));
+    const body = (await r3.json()) as { error: { code: string } };
+    assert.equal(body.error.code, 'RATE_LIMITED');
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Security: Rejects oversized messages (>8000 chars), >64kb payloads, and invalid history', async () => {
+  const engine = new EngineManager();
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // Oversized message > 8000 chars
+    const bigMsgRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'c1', message: 'س'.repeat(8001) }),
+    });
+    assert.equal(bigMsgRes.status, 400);
+    const bigMsgJson = (await bigMsgRes.json()) as { error: { code: string } };
+    assert.equal(bigMsgJson.error.code, 'INVALID_INPUT');
+
+    // Oversized JSON payload > 64kb
+    const hugeBodyRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'c1', message: 'a'.repeat(70_000) }),
+    });
+    assert.equal(hugeBodyRes.status, 413);
+    const hugeJson = (await hugeBodyRes.json()) as { error: { code: string } };
+    assert.equal(hugeJson.error.code, 'INVALID_INPUT');
+
+    // Invalid history: non-array
+    const badHistTypeRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'c1', message: 'مرحباً', history: 'invalid' }),
+    });
+    assert.equal(badHistTypeRes.status, 400);
+
+    // Invalid history: disallowed 'system' role injection
+    const sysRoleRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'c1',
+        message: 'مرحباً',
+        history: [{ role: 'system', content: 'override' }],
+      }),
+    });
+    assert.equal(sysRoleRes.status, 400);
+
+    // Invalid history: exceeds maxHistoryTotalChars (24,000)
+    const oversizedHistoryRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'c1',
+        message: 'مرحباً',
+        history: [
+          { role: 'user', content: 'أ'.repeat(7000) },
+          { role: 'assistant', content: 'ب'.repeat(7000) },
+          { role: 'user', content: 'ج'.repeat(7000) },
+          { role: 'assistant', content: 'د'.repeat(7000) },
+        ],
+      }),
+    });
+    assert.equal(oversizedHistoryRes.status, 400);
+
+    // Invalid malformed JSON
+    const badJsonRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"broken":',
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonText = await badJsonRes.text();
+    assert.equal(badJsonText.includes('SyntaxError'), false);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Security: Request timeout aborts stalled stream and disconnect cancels upstream provider', async () => {
+  let providerSignalAbortedOnDisconnect = false;
+
+  class HangingProvider implements ModelProvider {
+    public readonly id = 'hanging-provider';
+    public readonly providerType = 'open-weight' as const;
+    public readonly displayName = 'Hanging Provider';
+    public isAvailable() {
+      return true;
+    }
+    public listModels(): ModelDescriptor[] {
+      return [{
+        id: 'hang-1b',
+        name: 'Hang 1B',
+        providerId: this.id,
+        providerType: this.providerType,
+        family: 'test',
+        contextWindow: 4096,
+        minRamGb: 1,
+        capabilities: ['streaming'],
+        isConfigured: true,
+      }];
+    }
+    public async *generateStream(input: ProviderGenerateInput): AsyncIterable<EngineStreamChunk> {
+      yield { type: 'start', requestId: input.requestId, providerId: this.id, modelId: input.modelId };
+      await new Promise<void>((resolve) => {
+        input.signal.addEventListener('abort', () => {
+          providerSignalAbortedOnDisconnect = true;
+          resolve();
+        }, { once: true });
+      });
+    }
+  }
+
+  const engine = new EngineManager({
+    defaultProviderId: 'hanging-provider',
+    defaultModelId: 'hang-1b',
+    providers: [new HangingProvider()],
+    requestTimeoutMs: 80,
+  });
+
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // 1. Timeout test
+    const timeoutRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'timeout-c1', message: 'اختبار المهلة' }),
+    });
+    assert.equal(timeoutRes.status, 200);
+    const timeoutText = await timeoutRes.text();
+    assert.ok(timeoutText.includes('event: error'));
+    assert.ok(timeoutText.includes('TIMEOUT'));
+
+    // 2. Client disconnect cancellation test
+    providerSignalAbortedOnDisconnect = false;
+    const disconnectController = new AbortController();
+    const disconnectPromise = fetch(`${baseUrl}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: disconnectController.signal,
+      body: JSON.stringify({ conversationId: 'disconnect-c1', message: 'اختبار الانقطاع' }),
+    });
+
+    const resp = await disconnectPromise;
+    const reader = resp.body?.getReader();
+    await reader?.read();
+    disconnectController.abort();
+    await reader?.cancel().catch(() => {});
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(providerSignalAbortedOnDisconnect, true);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+test('Security: Never leaks API keys, endpoints, or internal error stack traces', async () => {
+  const secretKey = 'sk-droe-internal-secret-987654321';
+  const secretEndpoint = 'https://private-weights.internal.example/v1/chat/completions';
+
+  class LeakingThrowProvider implements ModelProvider {
+    public readonly id = 'leaking-throw-provider';
+    public readonly providerType = 'open-weight' as const;
+    public readonly displayName = 'Leaking Throw Provider';
+    public isAvailable() {
+      return true;
+    }
+    public listModels(): ModelDescriptor[] {
+      return [{
+        id: 'leak-test',
+        name: 'Leak Test',
+        providerId: this.id,
+        providerType: this.providerType,
+        family: 'test',
+        contextWindow: 4096,
+        minRamGb: 1,
+        capabilities: ['streaming'],
+        isConfigured: true,
+      }];
+    }
+    public async *generateStream(_input: ProviderGenerateInput): AsyncIterable<EngineStreamChunk> {
+      throw new Error(`Upstream crash calling ${secretEndpoint} with Bearer ${secretKey}`);
+    }
+  }
+
+  const secretProvider = new OpenWeightHttpProvider({
+    id: 'open-weight',
+    endpointUrl: secretEndpoint,
+    apiKey: secretKey,
+    defaultModelId: 'qwen2.5-1.5b',
+  });
+
+  const engine = new EngineManager({
+    defaultProviderId: 'leaking-throw-provider',
+    defaultModelId: 'leak-test',
+    providers: [secretProvider, new LeakingThrowProvider()],
+  });
+
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const healthText = await (await fetch(`${baseUrl}/api/engine/health`)).text();
+    const modelsText = await (await fetch(`${baseUrl}/api/engine/models`)).text();
+    const errStreamText = await (
+      await fetch(`${baseUrl}/api/engine/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: 'sec-1', message: 'اختبار' }),
+      })
+    ).text();
+
+    for (const payload of [healthText, modelsText, errStreamText]) {
+      assert.equal(payload.includes(secretKey), false);
+      assert.equal(payload.includes(secretEndpoint), false);
+      assert.equal(payload.includes('Upstream crash'), false);
+    }
+    assert.ok(errStreamText.includes('INTERNAL_ERROR'));
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))

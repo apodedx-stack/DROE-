@@ -8,11 +8,14 @@ export interface EngineGenerateRequest {
   prompt: string;
   history: EngineMessageInput[];
   signal: AbortSignal;
+  onStart?: (meta: { requestId?: string; providerId?: string; modelId?: string }) => void;
+  onDelta?: (delta: string) => void;
 }
 
 export interface EngineGenerateResponse {
   content: string;
   providerId: string;
+  requestId?: string;
   aborted?: boolean;
 }
 

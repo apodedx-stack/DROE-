@@ -1,7 +1,7 @@
 import type { EngineErrorCode, EngineErrorPayload } from '../types.ts';
 
 const SECRET_LIKE_PATTERN =
-  /(?:Bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|gh[pous]_[A-Za-z0-9]{12,})/gi;
+  /(?:Bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|gh[pous]_[A-Za-z0-9]{12,})/gi;
 
 export function sanitizePublicMessage(text: string, fallback: string): string {
   const cleaned = text.replace(SECRET_LIKE_PATTERN, '[REDACTED]').trim();
@@ -84,6 +84,8 @@ export class ErrorHandler {
     switch (code) {
       case 'INVALID_INPUT':
         return 400;
+      case 'APPROVAL_REQUIRED':
+        return 403;
       case 'MODEL_NOT_CONFIGURED':
         return 503;
       case 'PROVIDER_UNAVAILABLE':

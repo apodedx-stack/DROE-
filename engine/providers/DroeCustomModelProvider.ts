@@ -6,17 +6,13 @@ import { OpenWeightHttpProvider } from './OpenWeightHttpProvider.ts';
  */
 export class DroeCustomModelProvider extends OpenWeightHttpProvider {
   constructor() {
-    const customModelId = process.env.DROE_CUSTOM_MODEL_ID?.trim() || 'droe-core-custom-v1';
     super({
       id: 'droe-custom',
       providerType: 'droe-custom',
       displayName: 'DROE Custom Model (Future Fine-Tuned Open-Weight)',
-      endpointUrl: process.env.DROE_CUSTOM_MODEL_ENDPOINT?.trim() ?? '',
-      apiKey: process.env.DROE_CUSTOM_MODEL_API_KEY?.trim() ?? '',
-      defaultModelId: process.env.DROE_CUSTOM_MODEL_ID?.trim() ?? '',
       catalogModels: [
         {
-          id: customModelId,
+          id: 'droe-core-custom-v1',
           name: 'DROE Custom Model (Planned Slot)',
           providerId: 'droe-custom',
           providerType: 'droe-custom',
@@ -28,5 +24,17 @@ export class DroeCustomModelProvider extends OpenWeightHttpProvider {
         },
       ],
     });
+  }
+
+  protected override getEndpointUrl(): string {
+    return process.env.DROE_CUSTOM_MODEL_ENDPOINT?.trim() ?? '';
+  }
+
+  protected override getApiKey(): string {
+    return process.env.DROE_CUSTOM_MODEL_API_KEY?.trim() ?? '';
+  }
+
+  protected override getDefaultModelId(): string {
+    return process.env.DROE_CUSTOM_MODEL_ID?.trim() ?? '';
   }
 }

@@ -8,8 +8,8 @@ export interface VoiceSessionContract {
 export const LIVE_VOICE_MODULE: DroeModuleManifest = {
   id: 'live-voice',
   nameAr: 'المحادثة الصوتية المباشرة',
-  summaryAr: 'طبقة جلسات الصوت الثنائية الاتجاه للمحادثة الفورية على الهاتف.',
-  status: 'planned',
+  summaryAr: 'إملاء ونطق صوتي عبر قدرات المتصفح مع معالجة أذونات الميكروفون والمتصفحات غير الداعمة.',
+  status: 'device_dependent',
   requiresUserConsent: true,
   targetTrack: 'v2-public',
 };

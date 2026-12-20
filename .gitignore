@@ -26,3 +26,16 @@ Thumbs.db
 # Local backups
 .backup/
 
+# Server-side local state (never commit credentials or local logs)
+.droe-data/
+
+# Certificates, private keys, Android keystores, and credential files
+*.pem
+*.key
+*.jks
+*.keystore
+*credential*
+
+# Stray temporary browser profile artifacts
+undefined/
+

@@ -476,11 +476,11 @@ test('Security: Rejects oversized messages (>8000 chars), >64kb payloads, and in
     const bigMsgJson = (await bigMsgRes.json()) as { error: { code: string } };
     assert.equal(bigMsgJson.error.code, 'INVALID_INPUT');
 
-    // Oversized JSON payload > 64kb
+    // Oversized JSON payload > 128kb
     const hugeBodyRes = await fetch(`${baseUrl}/api/engine/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: 'c1', message: 'a'.repeat(70_000) }),
+      body: JSON.stringify({ conversationId: 'c1', message: 'a'.repeat(140_000) }),
     });
     assert.equal(hugeBodyRes.status, 413);
     const hugeJson = (await hugeBodyRes.json()) as { error: { code: string } };
@@ -699,3 +699,121 @@ test('Security: Never leaks API keys, endpoints, or internal error stack traces'
     );
   }
 });
+
+test('Phase 1: Dynamic env reconfiguration updates ModelManager & OpenWeightHttpProvider without code edits and streams SSE end-to-end', async () => {
+  const capturedBodies: Array<{ model?: string; messages?: Array<{ role: string; content: string }> }> = [];
+  let forceStatusCode = 200;
+
+  const mockOpenAiServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      if (forceStatusCode !== 200) {
+        res.writeHead(forceStatusCode, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Mock error' } }));
+        return;
+      }
+
+      const parsed = JSON.parse(raw) as { model?: string; messages?: Array<{ role: string; content: string }> };
+      capturedBodies.push(parsed);
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'أهلاً ' } }] })}\n\n`);
+      setTimeout(() => {
+        if (!res.destroyed) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'من المزود الحقيقي' } }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      }, 15);
+    });
+  });
+
+  await new Promise<void>((resolve) => mockOpenAiServer.listen(0, '127.0.0.1', resolve));
+  const prevEnv = {
+    DROE_ACTIVE_PROVIDER: process.env.DROE_ACTIVE_PROVIDER,
+    DROE_ACTIVE_MODEL: process.env.DROE_ACTIVE_MODEL,
+    DROE_OPEN_WEIGHT_ENDPOINT: process.env.DROE_OPEN_WEIGHT_ENDPOINT,
+    DROE_OPEN_WEIGHT_MODEL: process.env.DROE_OPEN_WEIGHT_MODEL,
+    DROE_OPEN_WEIGHT_MODELS: process.env.DROE_OPEN_WEIGHT_MODELS,
+  };
+
+  try {
+    const addr = mockOpenAiServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const mockUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+    const engine = new EngineManager();
+    assert.equal(engine.getStatus().connected, false);
+
+    // Reconfigure strictly via environment variables (zero code edits)
+    process.env.DROE_ACTIVE_PROVIDER = 'open-weight';
+    process.env.DROE_OPEN_WEIGHT_ENDPOINT = mockUrl;
+    process.env.DROE_OPEN_WEIGHT_MODEL = 'qwen2.5-7b-instruct';
+    process.env.DROE_OPEN_WEIGHT_MODELS = 'qwen2.5-7b-instruct,llama-3.3-70b';
+
+    const status = engine.getStatus();
+    assert.equal(status.connected, true);
+    assert.equal(status.activeProvider, 'open-weight');
+    assert.equal(status.activeModel, 'qwen2.5-7b-instruct');
+    assert.ok(status.models.some((m) => m.id === 'llama-3.3-70b' && m.isConfigured));
+
+    const app = express();
+    app.use('/api/engine', createEngineApiRouter(engine));
+    const apiServer = http.createServer(app);
+    await new Promise<void>((resolve) => apiServer.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const apiAddr = apiServer.address();
+      assert.ok(apiAddr && typeof apiAddr === 'object');
+      const apiBase = `http://127.0.0.1:${apiAddr.port}`;
+
+      // Streaming turn with conversation history & model override
+      const res1 = await fetch(`${apiBase}/api/engine/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'live-sse-1',
+          modelId: 'llama-3.3-70b',
+          history: [{ role: 'user', content: 'مرحباً' }, { role: 'assistant', content: 'أهلاً بك' }],
+          message: 'اختبر البث',
+        }),
+      });
+      const sse1 = await res1.text();
+      assert.ok(sse1.includes('event: start'));
+      assert.ok(sse1.includes('أهلاً '));
+      assert.ok(sse1.includes('من المزود الحقيقي'));
+      assert.ok(sse1.includes('event: done'));
+      assert.equal(capturedBodies[0].model, 'llama-3.3-70b');
+      assert.equal(capturedBodies[0].messages?.length, 4);
+
+      // Auth rejection (401) returns clean error without crashing
+      forceStatusCode = 401;
+      const res401 = await fetch(`${apiBase}/api/engine/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: 'live-sse-2', message: 'اختبار الخطأ' }),
+      });
+      const sse401 = await res401.text();
+      assert.ok(sse401.includes('MODEL_NOT_CONFIGURED'));
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        apiServer.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  } finally {
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    await new Promise<void>((resolve, reject) =>
+      mockOpenAiServer.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+

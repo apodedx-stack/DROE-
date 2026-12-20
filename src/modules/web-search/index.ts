@@ -9,8 +9,8 @@ export interface WebSearchSourceContract {
 export const WEB_SEARCH_MODULE: DroeModuleManifest = {
   id: 'web-search',
   nameAr: 'البحث في الإنترنت وعرض المصادر',
-  summaryAr: 'بنية مهيأة لجلب النتائج الحديثة وإرفاق روابط المصادر مع الردود.',
-  status: 'planned',
+  summaryAr: 'جلب نتائج حية موثقة عبر مصادر HTTPS متعددة وإرفاق الروابط وتاريخ التحديث مع المحادثة.',
+  status: 'active',
   requiresUserConsent: false,
   targetTrack: 'v1-private',
 };

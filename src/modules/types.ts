@@ -1,4 +1,8 @@
-export type DroeModuleStatus = 'planned';
+export type DroeModuleStatus =
+  | 'active'
+  | 'needs_config'
+  | 'device_dependent'
+  | 'planned';
 
 export type DroeModuleId =
   | 'ai-engine'

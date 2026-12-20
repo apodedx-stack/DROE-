@@ -10,6 +10,12 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.engine.json",
     "test:engine": "node --test engine/__tests__/engine.test.ts",
+    "test:continuity": "tsx --test src/core/continuity/__tests__/continuityService.test.ts",
+    "test:storage": "tsx --test src/storage/__tests__/storageAndMemory.test.ts",
+    "test:security": "node --test engine/__tests__/securityAndFeatures.test.ts",
+    "test:dev": "node --test engine/__tests__/devControlSecurity.test.ts",
+    "test:gemini": "node --test engine/__tests__/geminiProvider.test.ts",
+    "test": "npm run test:engine && npm run test:continuity && npm run test:storage && npm run test:security && npm run test:dev && npm run test:gemini",
     "android:sync": "npm run build && npx cap sync android",
     "android:build:debug": "npm run build && npx cap sync android && cd android && ./gradlew assembleDebug"
   },
@@ -20,11 +26,15 @@
     "@capacitor/keyboard": "7",
     "@capacitor/splash-screen": "7",
     "@capacitor/status-bar": "7",
+    "@google/genai": "^2.4.0",
     "@types/express": "^5.0.6",
     "express": "^5.3.0",
+    "mammoth": "^1.13.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.16",
+    "unpdf": "^3.1.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",

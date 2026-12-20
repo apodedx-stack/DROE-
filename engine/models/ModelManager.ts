@@ -3,17 +3,67 @@ import { DroeEngineError } from '../core/ErrorHandler.ts';
 
 export class ModelManager {
   private readonly providers = new Map<string, ModelProvider>();
-  private defaultProviderId: string;
-  private defaultModelId: string;
+  private pinnedProviderId?: string;
+  private pinnedModelId?: string;
 
   constructor(params: {
     defaultProviderId?: string;
     defaultModelId?: string;
   } = {}) {
-    this.defaultProviderId =
-      params.defaultProviderId ?? process.env.DROE_ACTIVE_PROVIDER?.trim() ?? 'unconfigured';
-    this.defaultModelId =
-      params.defaultModelId ?? process.env.DROE_ACTIVE_MODEL?.trim() ?? '';
+    this.pinnedProviderId = params.defaultProviderId;
+    this.pinnedModelId = params.defaultModelId;
+  }
+
+  public setActiveOverride(providerId: string, modelId?: string): void {
+    this.pinnedProviderId = providerId.trim() || undefined;
+    this.pinnedModelId = modelId?.trim() || undefined;
+  }
+
+  public clearActiveOverride(): void {
+    this.pinnedProviderId = undefined;
+    this.pinnedModelId = undefined;
+  }
+
+  public getRuntimeOverrides(): {
+    providerId: string | null;
+    modelId: string | null;
+  } {
+    return {
+      providerId: this.pinnedProviderId ?? null,
+      modelId: this.pinnedModelId ?? null,
+    };
+  }
+
+  public getDefaultProviderId(): string {
+    const envProvider = process.env.DROE_ACTIVE_PROVIDER?.trim();
+    if (this.pinnedProviderId !== undefined) {
+      return this.pinnedProviderId;
+    }
+    if (envProvider && envProvider !== 'unconfigured') {
+      return envProvider;
+    }
+    // Auto-select configured open-weight provider when env endpoint + model are set
+    const openWeight = this.providers.get('open-weight');
+    if (openWeight?.isAvailable()) {
+      return 'open-weight';
+    }
+    const droeCustom = this.providers.get('droe-custom');
+    if (droeCustom?.isAvailable()) {
+      return 'droe-custom';
+    }
+    // Fallback to temporary server-side Gemini API provider when GEMINI_API_KEY is configured
+    const gemini = this.providers.get('gemini');
+    if (gemini?.isAvailable()) {
+      return 'gemini';
+    }
+    return envProvider || 'unconfigured';
+  }
+
+  public getDefaultModelId(): string {
+    if (this.pinnedModelId !== undefined) {
+      return this.pinnedModelId;
+    }
+    return process.env.DROE_ACTIVE_MODEL?.trim() ?? '';
   }
 
   public registerProvider(provider: ModelProvider): void {
@@ -46,7 +96,7 @@ export class ModelManager {
     requestedProviderId?: string;
     requestedModelId?: string;
   } = {}): { provider: ModelProvider; modelId: string } {
-    const providerId = params.requestedProviderId?.trim() || this.defaultProviderId;
+    const providerId = params.requestedProviderId?.trim() || this.getDefaultProviderId();
     const provider = this.providers.get(providerId);
 
     if (!provider) {
@@ -70,7 +120,7 @@ export class ModelManager {
     const models = provider.listModels();
     const chosenModelId =
       params.requestedModelId?.trim() ||
-      this.defaultModelId ||
+      this.getDefaultModelId() ||
       models[0]?.id ||
       '';
 

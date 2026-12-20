@@ -17,6 +17,7 @@ export type ModelCapability =
 
 export type EngineErrorCode =
   | 'ABORTED'
+  | 'APPROVAL_REQUIRED'
   | 'INVALID_INPUT'
   | 'MODEL_NOT_CONFIGURED'
   | 'PROVIDER_UNAVAILABLE'
@@ -91,10 +92,44 @@ export interface EngineChatHistoryItem {
   content: string;
 }
 
+export interface EngineProjectContext {
+  projectId: string;
+  name: string;
+  mainGoal?: string;
+  lastDocumentedStage?: string;
+  nextStep?: string;
+  decisions?: Array<{ title: string; rationale: string }>;
+  openIssues?: Array<{ title: string; severity: string }>;
+}
+
+export interface EngineMemoryContextItem {
+  id: string;
+  category: string;
+  content: string;
+}
+
+export interface EngineAttachmentContextItem {
+  filename: string;
+  fileType: string;
+  extractedText: string;
+}
+
+export interface EngineWebSourceItem {
+  title: string;
+  url: string;
+  snippet: string;
+  date?: string;
+}
+
 export interface EngineChatRequest {
   conversationId: string;
+  userId?: string;
   message: string;
   history?: EngineChatHistoryItem[];
+  projectContext?: EngineProjectContext;
+  memoryContext?: EngineMemoryContextItem[];
+  attachmentContexts?: EngineAttachmentContextItem[];
+  webSources?: EngineWebSourceItem[];
   providerId?: string;
   modelId?: string;
   systemPrompt?: string;

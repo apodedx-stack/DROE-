@@ -3,6 +3,7 @@ export const UI_COPY = {
   welcomeTitle: 'أهلاً بك في DROE، كيف يمكنني مساعدتك اليوم؟',
   welcomeHint: 'اكتب رسالتك باللغة العربية أو الإنجليزية للبدء.',
   conversationsButton: 'المحادثات',
+  workspaceButton: 'مساحة عملي',
   settingsButton: 'الإعدادات',
   newChat: 'محادثة جديدة',
   close: 'إغلاق',

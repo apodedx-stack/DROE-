@@ -13,6 +13,7 @@ import { PromptManager } from './PromptManager.ts';
 import { ResponseStreamHandler } from './ResponseStreamHandler.ts';
 import { ModelManager } from '../models/ModelManager.ts';
 import { DroeCustomModelProvider } from '../providers/DroeCustomModelProvider.ts';
+import { GeminiApiProvider } from '../providers/GeminiApiProvider.ts';
 import { OpenWeightHttpProvider } from '../providers/OpenWeightHttpProvider.ts';
 import { UnconfiguredProvider } from '../providers/UnconfiguredProvider.ts';
 
@@ -47,6 +48,7 @@ export class EngineManager {
       }
     } else {
       this.modelManager.registerProvider(new UnconfiguredProvider());
+      this.modelManager.registerProvider(new GeminiApiProvider());
       this.modelManager.registerProvider(new OpenWeightHttpProvider());
       this.modelManager.registerProvider(new DroeCustomModelProvider());
     }
@@ -116,13 +118,19 @@ export class EngineManager {
     const hasConnectedProvider = providers.some(
       (p) => p.id !== 'unconfigured' && p.available
     );
+    const activeProvider = this.modelManager.getDefaultProviderId();
+    const activeModel =
+      this.modelManager.getDefaultModelId() ||
+      models.find((m) => m.providerId === activeProvider && m.isConfigured)?.id ||
+      null;
 
     return {
       engineName: 'DROE AI ENGINE',
       phase: 'core-foundation-v1',
       connected: hasConnectedProvider,
-      activeProvider: process.env.DROE_ACTIVE_PROVIDER?.trim() || 'unconfigured',
-      activeModel: process.env.DROE_ACTIVE_MODEL?.trim() || null,
+      activeProvider,
+      activeModel,
+      runtimeOverrides: this.modelManager.getRuntimeOverrides(),
       providers,
       models,
       hardware: this.getHardwareProfile(),
@@ -143,5 +151,25 @@ export class EngineManager {
 
   public stopGeneration(requestId: string): boolean {
     return this.orchestrator.abortRequest(requestId);
+  }
+
+  public getActiveRequestCount(): number {
+    return this.orchestrator.getActiveRequestCount();
+  }
+
+  public getSessionSummaries() {
+    return this.orchestrator.getSessionSummaries();
+  }
+
+  public setRuntimeModelOverride(providerId: string, modelId?: string): void {
+    this.modelManager.setActiveOverride(providerId, modelId);
+  }
+
+  public clearRuntimeModelOverride(): void {
+    this.modelManager.clearActiveOverride();
+  }
+
+  public getRuntimeOverrides() {
+    return this.modelManager.getRuntimeOverrides();
   }
 }

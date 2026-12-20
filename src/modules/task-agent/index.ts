@@ -9,8 +9,8 @@ export interface AgentTaskApprovalContract {
 export const TASK_AGENT_MODULE: DroeModuleManifest = {
   id: 'task-agent',
   nameAr: 'وكيل الذكاء الاصطناعي لتنفيذ المهام بموافقة المستخدم',
-  summaryAr: 'هيكل تنفيذ المهام المتسلسلة مع إلزامية تأكيد المستخدم قبل كل إجراء.',
-  status: 'planned',
+  summaryAr: 'تخطيط المهام وتنفيذ الإجراءات غير التدميرية خلف بوابة موافقة صريحة ActionApprovalGate مع سجل خطوات.',
+  status: 'active',
   requiresUserConsent: true,
   targetTrack: 'v2-public',
 };

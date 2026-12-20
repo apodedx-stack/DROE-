@@ -9,8 +9,8 @@ export interface CreatorWorkspacePreset {
 export const CREATOR_STUDIO_MODULE: DroeModuleManifest = {
   id: 'creator-studio',
   nameAr: 'استوديو صُنّاع المحتوى',
-  summaryAr: 'بيئة مستقلة لإعداد النصوص والمشاريع الإبداعية وإدارتها.',
-  status: 'planned',
+  summaryAr: 'بيئة محلية لإدارة الأفكار والمسودات والمراجعة والاعتماد دون أي نشر تلقائي.',
+  status: 'active',
   requiresUserConsent: false,
   targetTrack: 'v2-public',
 };

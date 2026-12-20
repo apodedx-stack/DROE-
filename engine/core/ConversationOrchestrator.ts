@@ -72,12 +72,46 @@ export class ConversationOrchestrator {
     return created;
   }
 
-  public getSession(conversationId: string): ConversationSession | null {
-    return this.sessions.get(conversationId.trim()) ?? null;
+  public buildScopedSessionKey(
+    conversationId: string,
+    userId = 'local-user',
+    projectId = 'global'
+  ): string {
+    const cleanConv = conversationId.trim() || 'default';
+    if (cleanConv.includes('::')) {
+      return cleanConv;
+    }
+    const userScope = userId.trim() || 'local-user';
+    const projectScope = projectId.trim() || 'global';
+    return `${userScope}::${projectScope}::${cleanConv}`;
   }
 
-  public deleteSession(conversationId: string): boolean {
-    return this.sessions.delete(conversationId.trim());
+  public getSession(
+    conversationId: string,
+    userId = 'local-user',
+    projectId = 'global'
+  ): ConversationSession | null {
+    const direct = this.sessions.get(conversationId.trim());
+    if (direct) {
+      return direct;
+    }
+    return (
+      this.sessions.get(
+        this.buildScopedSessionKey(conversationId, userId, projectId)
+      ) ?? null
+    );
+  }
+
+  public deleteSession(
+    conversationId: string,
+    userId = 'local-user',
+    projectId = 'global'
+  ): boolean {
+    const direct = this.sessions.delete(conversationId.trim());
+    const scoped = this.sessions.delete(
+      this.buildScopedSessionKey(conversationId, userId, projectId)
+    );
+    return direct || scoped;
   }
 
   public abortRequest(requestId: string): boolean {
@@ -88,6 +122,24 @@ export class ConversationOrchestrator {
     controller.abort(new DOMException('Stopped by user', 'AbortError'));
     this.activeRequests.delete(requestId);
     return true;
+  }
+
+  public getActiveRequestCount(): number {
+    return this.activeRequests.size;
+  }
+
+  public getSessionSummaries(): Array<{
+    sessionKey: string;
+    messageCount: number;
+    createdAt: number;
+    updatedAt: number;
+  }> {
+    return Array.from(this.sessions.entries()).map(([sessionKey, session]) => ({
+      sessionKey,
+      messageCount: session.messages.length,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    }));
   }
 
   private trimSessionMessages(session: ConversationSession): void {
@@ -126,7 +178,10 @@ export class ConversationOrchestrator {
 
     try {
       const cleanMessage = this.contextManager.validateUserInput(request.message);
-      const session = this.getOrCreateSession(request.conversationId);
+      const userScope = request.userId?.trim() || 'local-user';
+      const projectScope = request.projectContext?.projectId?.trim() || 'global';
+      const scopedSessionKey = `${userScope}::${projectScope}::${request.conversationId.trim() || 'default'}`;
+      const session = this.getOrCreateSession(scopedSessionKey);
 
       const sanitizedHistory: EngineMessage[] = Array.isArray(request.history)
         ? request.history
@@ -175,6 +230,10 @@ export class ConversationOrchestrator {
         history: contextWindow,
         userMessage: cleanMessage,
         customSystemPrompt: request.systemPrompt,
+        projectContext: request.projectContext,
+        memoryContext: request.memoryContext,
+        attachmentContexts: request.attachmentContexts,
+        webSources: request.webSources,
       });
 
       session.messages.push(userMsg);

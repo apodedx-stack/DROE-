@@ -1,17 +1,48 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { UI_COPY } from '../constants/copy';
-import type { AIEnginePort } from '../core/engine/AIEnginePort';
+import { extractContinuityProposalsFromTurn } from '../core/continuity/continuityAnalyzer';
+import type { StageProposalInput } from '../core/continuity/continuityService';
+import type {
+  AIEnginePort,
+  EngineAttachmentContextInput,
+  EngineMemoryContextInput,
+  EngineProjectContextInput,
+  EngineWebSourceInput,
+} from '../core/engine/AIEnginePort';
 import { EngineClientError, HttpEngineAdapter } from '../core/engine/HttpEngineAdapter';
 import {
   loadActiveConversationId,
-  loadStoredConversations,
+  loadStoredConversationsWithReport,
   saveActiveConversationId,
   saveStoredConversations,
 } from '../storage/chatStorage';
 import type { ChatMessage, Conversation } from '../types/chat';
+import type { ContinuityProject } from '../types/continuity';
 import { detectTextDirection, formatMessageTime } from '../utils/textDirection';
 
 const defaultHttpEngine = new HttpEngineAdapter();
+
+export interface UseConversationsIntegrationOptions {
+  userId?: string;
+  providerId?: string;
+  modelId?: string;
+  linkedProject?: ContinuityProject | null;
+  getRelevantMemories?: (
+    prompt: string,
+    projectId?: string | null
+  ) => EngineMemoryContextInput[];
+  onQueueMemoryFromPrompt?: (
+    prompt: string,
+    context: { projectId?: string | 'global'; conversationId?: string }
+  ) => void;
+  onStageContinuityProposals?: (
+    projectId: string,
+    proposals: StageProposalInput[]
+  ) => void;
+  pendingAttachments?: EngineAttachmentContextInput[];
+  pendingWebSources?: EngineWebSourceInput[];
+  onClearPendingContextAfterSend?: () => void;
+}
 
 function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -29,18 +60,10 @@ function deriveTitle(firstMessage: string): string {
 }
 
 function isAbortLikeError(error: unknown, signalAborted: boolean): boolean {
-  if (signalAborted) {
-    return true;
-  }
-  if (error instanceof DOMException && error.name === 'AbortError') {
-    return true;
-  }
-  if (error instanceof Error && error.name === 'AbortError') {
-    return true;
-  }
-  if (error instanceof EngineClientError && error.code === 'ABORTED') {
-    return true;
-  }
+  if (signalAborted) return true;
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (error instanceof EngineClientError && error.code === 'ABORTED') return true;
   return false;
 }
 
@@ -65,14 +88,47 @@ function formatEngineErrorMessage(error: unknown): string {
   return UI_COPY.engineConnectionError;
 }
 
-export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
+function toEngineProjectContext(
+  project: ContinuityProject | null | undefined
+): EngineProjectContextInput | undefined {
+  if (!project) return undefined;
+  return {
+    projectId: project.id,
+    name: project.name,
+    mainGoal: project.mainGoal || undefined,
+    lastDocumentedStage: project.lastDocumentedStage || undefined,
+    nextStep: project.nextStep || undefined,
+    decisions: project.decisions
+      .filter((d) => d.status !== 'superseded')
+      .slice(0, 6)
+      .map((d) => ({ title: d.title, rationale: d.rationale })),
+    openIssues: project.openIssues
+      .filter((i) => i.status === 'open')
+      .slice(0, 6)
+      .map((i) => ({ title: i.title, severity: i.severity })),
+  };
+}
+
+export function useConversations(
+  engine: AIEnginePort = defaultHttpEngine,
+  options: UseConversationsIntegrationOptions = {}
+) {
   const engineRef = useRef<AIEnginePort>(engine);
   useEffect(() => {
     engineRef.current = engine;
   }, [engine]);
 
-  const [conversations, setConversations] = useState<Conversation[]>(() =>
-    loadStoredConversations()
+  const optionsRef = useRef(options);
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
+
+  const initialLoad = useMemo(() => loadStoredConversationsWithReport(), []);
+  const [conversations, setConversations] = useState<Conversation[]>(
+    initialLoad.conversations
+  );
+  const [storageError, setStorageError] = useState<string | null>(
+    initialLoad.errorMessage
   );
   const [activeId, setActiveId] = useState<string | null>(() =>
     loadActiveConversationId()
@@ -83,8 +139,13 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
   const activeGenerationIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    saveStoredConversations(conversations);
-  }, [conversations]);
+    const saved = saveStoredConversations(conversations);
+    if (!saved.ok) {
+      setStorageError(saved.errorMessage);
+    } else if (storageError && storageError.includes('المحادثات')) {
+      setStorageError(null);
+    }
+  }, [conversations, storageError]);
 
   useEffect(() => {
     saveActiveConversationId(activeId);
@@ -139,12 +200,25 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
     [activeId, stopGeneration]
   );
 
+  const replaceAllConversations = useCallback((nextConversations: Conversation[]) => {
+    const saved = saveStoredConversations(nextConversations);
+    if (!saved.ok) {
+      setStorageError(saved.errorMessage);
+      return false;
+    }
+    setStorageError(null);
+    setConversations(nextConversations);
+    setActiveId(nextConversations[0]?.id ?? null);
+    return true;
+  }, []);
+
   const sendMessage = useCallback(async () => {
     const trimmed = input.trim();
     if (!trimmed || isGenerating) {
       return;
     }
 
+    const currentOptions = optionsRef.current;
     const now = Date.now();
     const targetId = activeConversation?.id ?? createId();
 
@@ -172,6 +246,12 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
       engineHistory.unshift({ role: item.role, content: text });
     }
 
+    // Queue explicit memory request candidate without auto-saving
+    currentOptions.onQueueMemoryFromPrompt?.(trimmed, {
+      projectId: currentOptions.linkedProject?.id ?? 'global',
+      conversationId: targetId,
+    });
+
     setConversations((prev) => {
       const exists = prev.some((c) => c.id === targetId);
       if (exists) {
@@ -194,7 +274,6 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
     setActiveId(targetId);
     setInput('');
 
-    // Keep LocalPreviewEngine support when explicitly provided for UI-only preview
     if (!engineRef.current.isConnected) {
       return;
     }
@@ -207,21 +286,34 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
     abortControllerRef.current = controller;
     setIsGenerating(true);
 
+    const linkedProjectSnapshot = currentOptions.linkedProject;
+    const projectContext = toEngineProjectContext(linkedProjectSnapshot);
+    const memoryContext = currentOptions.getRelevantMemories?.(
+      trimmed,
+      linkedProjectSnapshot?.id ?? null
+    );
+    const attachmentContexts = currentOptions.pendingAttachments?.length
+      ? currentOptions.pendingAttachments
+      : undefined;
+    const webSources = currentOptions.pendingWebSources?.length
+      ? currentOptions.pendingWebSources
+      : undefined;
+
+    currentOptions.onClearPendingContextAfterSend?.();
+
     let streamedText = '';
 
     const upsertAssistantMessage = (
       text: string,
-      options: { isError?: boolean; forceDirection?: 'rtl' | 'ltr' } = {}
+      opts: { isError?: boolean; forceDirection?: 'rtl' | 'ltr' } = {}
     ) => {
       const updateTime = Date.now();
-      const direction = options.forceDirection ?? detectTextDirection(text);
+      const direction = opts.forceDirection ?? detectTextDirection(text);
       const timestamp = formatMessageTime(new Date(updateTime));
 
       setConversations((prev) =>
         prev.map((c) => {
-          if (c.id !== targetId) {
-            return c;
-          }
+          if (c.id !== targetId) return c;
           const hasBubble = c.messages.some((m) => m.id === assistantMessageId);
           if (hasBubble) {
             return {
@@ -232,7 +324,7 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
                       ...m,
                       content: text,
                       direction,
-                      isError: options.isError ?? m.isError,
+                      isError: opts.isError ?? m.isError,
                     }
                   : m
               ),
@@ -245,7 +337,7 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
             content: text,
             direction,
             timestamp,
-            isError: options.isError,
+            isError: opts.isError,
           };
           return {
             ...c,
@@ -259,8 +351,15 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
     try {
       const response = await engineRef.current.generateReply({
         conversationId: targetId,
+        userId: currentOptions.userId ?? 'local-user',
         prompt: trimmed,
         history: engineHistory,
+        providerId: currentOptions.providerId,
+        modelId: currentOptions.modelId,
+        projectContext,
+        memoryContext,
+        attachmentContexts,
+        webSources,
         signal: controller.signal,
         onDelta: (delta) => {
           if (
@@ -292,6 +391,18 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
       }
 
       upsertAssistantMessage(finalText);
+
+      // Analyze turn for candidate Continuity updates (queued only in pendingProposals)
+      if (linkedProjectSnapshot && currentOptions.onStageContinuityProposals) {
+        const proposals = extractContinuityProposalsFromTurn({
+          project: linkedProjectSnapshot,
+          userPrompt: trimmed,
+          assistantReply: finalText,
+        });
+        if (proposals.length > 0) {
+          currentOptions.onStageContinuityProposals(linkedProjectSnapshot.id, proposals);
+        }
+      }
     } catch (error) {
       if (isAbortLikeError(error, controller.signal.aborted)) {
         if (!streamedText.trim()) {
@@ -331,10 +442,12 @@ export function useConversations(engine: AIEnginePort = defaultHttpEngine) {
     input,
     setInput,
     isGenerating,
+    storageError,
     sendMessage,
     stopGeneration,
     startNewChat,
     selectConversation,
     deleteConversation,
+    replaceAllConversations,
   };
 }

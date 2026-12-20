@@ -1,7 +1,18 @@
 import type {
+  AgentAppliedActionPayload,
+  AgentExecutionLogPayload,
+  AgentPlanPayload,
   AIEnginePort,
+  CloudSyncStatusPayload,
   EngineGenerateRequest,
   EngineGenerateResponse,
+  EngineHealthPayload,
+  ExtractedAttachmentPayload,
+  MediaAssetKindPayload,
+  MediaCapabilityStatusPayload,
+  MediaGenerationOutputPayload,
+  StudioGenerateOutputPayload,
+  WebSearchResultPayload,
 } from './AIEnginePort';
 
 export class EngineClientError extends Error {
@@ -25,16 +36,48 @@ export class EngineClientError extends Error {
   }
 }
 
+function isNativeCapacitorRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  return window.location.protocol === 'capacitor:';
+}
+
+function isLoopbackUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
+}
+
 function resolveDefaultBaseUrl(): string {
+  let rawEnvUrl = '';
   try {
     const envUrl = (import.meta as { env?: Record<string, unknown> }).env
       ?.VITE_DROE_ENGINE_URL;
     if (typeof envUrl === 'string' && envUrl.trim()) {
-      return envUrl.trim().replace(/\/+$/, '');
+      rawEnvUrl = envUrl.trim().replace(/\/+$/, '');
     }
   } catch {
-    // Ignore when imported outside Vite environment
+    // Ignore outside Vite environment
   }
+
+  if (rawEnvUrl) {
+    // Reject cleartext HTTP in native/production remote targets unless localhost dev
+    if (
+      rawEnvUrl.startsWith('http://') &&
+      !isLoopbackUrl(rawEnvUrl) &&
+      (isNativeCapacitorRuntime() ||
+        (typeof window !== 'undefined' && window.location.protocol === 'https:'))
+    ) {
+      throw new EngineClientError({
+        code: 'INSECURE_ENGINE_URL',
+        messageAr:
+          'تم رفض عنوان المحرك: يجب استخدام HTTPS في البيئة الإنتاجية وتطبيق الهاتف.',
+        messageEn: 'Insecure engine URL rejected: HTTPS is required in production/native.',
+        retryable: false,
+      });
+    }
+    return rawEnvUrl;
+  }
+
   return '';
 }
 
@@ -65,25 +108,92 @@ function parseSseBlock(block: string): { eventName: string; data: string } | nul
   };
 }
 
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('تعذر قراءة الملف المرفق.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('فشل قراءة الملف من الجهاز.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function parseErrorResponse(response: Response): Promise<EngineClientError> {
+  let errorPayload: Record<string, unknown> | null = null;
+  try {
+    const parsed = (await response.json()) as Record<string, unknown>;
+    if (parsed && typeof parsed.error === 'object' && parsed.error !== null) {
+      errorPayload = parsed.error as Record<string, unknown>;
+    } else {
+      errorPayload = parsed;
+    }
+  } catch {
+    // Ignore non-JSON error body
+  }
+
+  if (errorPayload && typeof errorPayload.messageAr === 'string') {
+    return new EngineClientError({
+      code:
+        typeof errorPayload.code === 'string'
+          ? errorPayload.code
+          : `HTTP_${response.status}`,
+      messageAr: errorPayload.messageAr,
+      messageEn:
+        typeof errorPayload.messageEn === 'string'
+          ? errorPayload.messageEn
+          : `Engine HTTP error: ${response.status}`,
+      retryable: Boolean(errorPayload.retryable),
+    });
+  }
+
+  return new EngineClientError({
+    code: `HTTP_${response.status}`,
+    messageAr: `تعذر إتمام الطلب من محرك DROE (رمز الحالة ${response.status}).`,
+    messageEn: `Engine HTTP error: ${response.status}`,
+    retryable: response.status >= 500,
+  });
+}
+
 /**
  * HTTP/SSE client adapter connecting the DROE UI/APK
- * to the decoupled backend DROE AI ENGINE (/api/engine/chat/stream).
+ * to the decoupled backend DROE AI ENGINE (/api/engine/*).
  */
 export class HttpEngineAdapter implements AIEnginePort {
   public readonly id = 'droe-http-engine';
   public readonly isConnected = true;
-  private readonly baseUrl: string;
+  private readonly explicitBaseUrl?: string;
 
-  constructor(baseUrl: string = resolveDefaultBaseUrl()) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor(baseUrl?: string) {
+    this.explicitBaseUrl = baseUrl?.replace(/\/+$/, '');
+  }
+
+  private getBaseUrl(): string {
+    if (this.explicitBaseUrl !== undefined) {
+      return this.explicitBaseUrl;
+    }
+    const resolved = resolveDefaultBaseUrl();
+    if (!resolved && isNativeCapacitorRuntime()) {
+      throw new EngineClientError({
+        code: 'ENGINE_URL_NOT_CONFIGURED',
+        messageAr:
+          'لم يُضبط عنوان خادم DROE لتطبيق الهاتف (VITE_DROE_ENGINE_URL).',
+        messageEn: 'VITE_DROE_ENGINE_URL is not configured for native mobile runtime.',
+        retryable: false,
+      });
+    }
+    return resolved;
   }
 
   private async requestServerStop(requestId: string): Promise<void> {
-    if (!requestId) {
-      return;
-    }
+    if (!requestId) return;
     try {
-      await fetch(`${this.baseUrl}/api/engine/chat/stop`, {
+      const baseUrl = this.getBaseUrl();
+      await fetch(`${baseUrl}/api/engine/chat/stop`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -91,8 +201,159 @@ export class HttpEngineAdapter implements AIEnginePort {
         body: JSON.stringify({ requestId }),
       });
     } catch {
-      // Best-effort server stop; client AbortController already terminated stream
+      // Best-effort server stop
     }
+  }
+
+  public async fetchEngineHealth(): Promise<EngineHealthPayload> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/health`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as EngineHealthPayload;
+  }
+
+  public async extractAttachment(file: File): Promise<ExtractedAttachmentPayload> {
+    const baseUrl = this.getBaseUrl();
+    const base64Content = await readFileAsBase64(file);
+    const response = await fetch(`${baseUrl}/api/engine/files/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        base64Content,
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as ExtractedAttachmentPayload;
+  }
+
+  public async searchWeb(query: string, limit = 5): Promise<WebSearchResultPayload> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, limit }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as WebSearchResultPayload;
+  }
+
+  public async planAgentTask(
+    goal: string,
+    projectId?: string
+  ): Promise<{ plan: AgentPlanPayload }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal, projectId }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { plan: AgentPlanPayload };
+  }
+
+  public async executeAgentPlan(
+    planId: string,
+    approvalToken: string,
+    approved: boolean
+  ): Promise<{
+    plan: AgentPlanPayload;
+    log: AgentExecutionLogPayload;
+    appliedActions: AgentAppliedActionPayload[];
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId, approvalToken, approved }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      plan: AgentPlanPayload;
+      log: AgentExecutionLogPayload;
+      appliedActions: AgentAppliedActionPayload[];
+    };
+  }
+
+  public async getAgentLogs(): Promise<{ logs: AgentExecutionLogPayload[] }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/logs`);
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { logs: AgentExecutionLogPayload[] };
+  }
+
+  public async generateStudioDraft(
+    topic: string,
+    format: 'article' | 'post' | 'script',
+    tone?: string
+  ): Promise<StudioGenerateOutputPayload> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/studio/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic, format, tone }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as StudioGenerateOutputPayload;
+  }
+
+  public async fetchMediaStatus(): Promise<{
+    capabilities: MediaCapabilityStatusPayload[];
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/media/status`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      capabilities: MediaCapabilityStatusPayload[];
+    };
+  }
+
+  public async generateMediaAsset(
+    kind: MediaAssetKindPayload,
+    prompt: string
+  ): Promise<MediaGenerationOutputPayload> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/media/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, prompt }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as MediaGenerationOutputPayload;
+  }
+
+  public async fetchSyncStatus(): Promise<CloudSyncStatusPayload> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/sync/status`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as CloudSyncStatusPayload;
   }
 
   public async generateReply(
@@ -102,6 +363,7 @@ export class HttpEngineAdapter implements AIEnginePort {
       throw new DOMException('Aborted', 'AbortError');
     }
 
+    const baseUrl = this.getBaseUrl();
     let activeRequestId = '';
     let stopRequested = false;
 
@@ -115,7 +377,7 @@ export class HttpEngineAdapter implements AIEnginePort {
     request.signal.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const response = await fetch(`${this.baseUrl}/api/engine/chat/stream`, {
+      const response = await fetch(`${baseUrl}/api/engine/chat/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -124,45 +386,20 @@ export class HttpEngineAdapter implements AIEnginePort {
         signal: request.signal,
         body: JSON.stringify({
           conversationId: request.conversationId,
+          userId: request.userId,
           message: request.prompt,
           history: request.history,
+          providerId: request.providerId,
+          modelId: request.modelId,
+          projectContext: request.projectContext,
+          memoryContext: request.memoryContext,
+          attachmentContexts: request.attachmentContexts,
+          webSources: request.webSources,
         }),
       });
 
       if (!response.ok) {
-        let errorPayload: Record<string, unknown> | null = null;
-        try {
-          const parsed = (await response.json()) as Record<string, unknown>;
-          if (parsed && typeof parsed.error === 'object' && parsed.error !== null) {
-            errorPayload = parsed.error as Record<string, unknown>;
-          } else {
-            errorPayload = parsed;
-          }
-        } catch {
-          // Ignore non-JSON error body
-        }
-
-        if (errorPayload && typeof errorPayload.messageAr === 'string') {
-          throw new EngineClientError({
-            code:
-              typeof errorPayload.code === 'string'
-                ? errorPayload.code
-                : `HTTP_${response.status}`,
-            messageAr: errorPayload.messageAr,
-            messageEn:
-              typeof errorPayload.messageEn === 'string'
-                ? errorPayload.messageEn
-                : `Engine HTTP error: ${response.status}`,
-            retryable: Boolean(errorPayload.retryable),
-          });
-        }
-
-        throw new EngineClientError({
-          code: `HTTP_${response.status}`,
-          messageAr: `تعذر إتمام الطلب من محرك DROE (رمز الحالة ${response.status}).`,
-          messageEn: `Engine HTTP error: ${response.status}`,
-          retryable: response.status >= 500,
-        });
+        throw await parseErrorResponse(response);
       }
 
       if (!response.body) {
@@ -182,9 +419,7 @@ export class HttpEngineAdapter implements AIEnginePort {
 
       const handleBlock = (rawBlock: string) => {
         const frame = parseSseBlock(rawBlock);
-        if (!frame) {
-          return;
-        }
+        if (!frame) return;
 
         let parsed: Record<string, unknown>;
         try {
@@ -218,9 +453,7 @@ export class HttpEngineAdapter implements AIEnginePort {
           frame.eventName === 'delta' &&
           typeof parsed.delta === 'string'
         ) {
-          if (request.signal.aborted) {
-            return;
-          }
+          if (request.signal.aborted) return;
           fullText += parsed.delta;
           request.onDelta?.(parsed.delta);
         } else if (frame.eventName === 'done') {

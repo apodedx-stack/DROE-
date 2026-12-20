@@ -737,7 +737,10 @@ export function SettingsSheet({
                       </p>
                     )}
                     <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      يُضبط المزود والنموذج ومفتاح الاتصال عبر متغيرات بيئة الخادم فقط (
+                      تُضبط مفاتيح الاتصال وإعدادات المزود عبر متغيرات بيئة الخادم فقط: لـ Gemini (
+                      <code dir="ltr">GEMINI_API_KEY</code> أو{' '}
+                      <code dir="ltr">DROE_GEMINI_API_KEY</code> و{' '}
+                      <code dir="ltr">DROE_GEMINI_MODEL</code>)، ولنماذج Open-Weight (
                       <code dir="ltr">DROE_OPEN_WEIGHT_ENDPOINT</code> و{' '}
                       <code dir="ltr">DROE_OPEN_WEIGHT_MODEL</code> و{' '}
                       <code dir="ltr">DROE_OPEN_WEIGHT_API_KEY</code>) دون حفظ أي مفاتيح في المتصفح أو التطبيق.

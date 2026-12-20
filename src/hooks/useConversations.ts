@@ -232,13 +232,25 @@ export function useConversations(
 
     const existingMessages = activeConversation?.messages ?? [];
     const candidateHistory = existingMessages
-      .filter((m) => !m.isError && m.content.trim().length > 0)
+      .filter(
+        (m) =>
+          !m.isError &&
+          m.content.trim().length > 0 &&
+          m.content.trim() !== UI_COPY.generationStopped
+      )
       .slice(-24);
     const engineHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
     let historyChars = 0;
+    const stopSuffix = `\n\n${UI_COPY.generationStopped}`;
     for (let i = candidateHistory.length - 1; i >= 0; i -= 1) {
       const item = candidateHistory[i];
-      const text = item.content.trim().slice(0, 8_000);
+      const rawText = item.content.trim();
+      const cleaned =
+        item.role === 'assistant' && rawText.endsWith(stopSuffix)
+          ? rawText.slice(0, -stopSuffix.length).trim()
+          : rawText;
+      const text = cleaned.slice(0, 8_000);
+      if (!text) continue;
       if (historyChars + text.length > 22_000 && engineHistory.length > 0) {
         break;
       }
@@ -407,12 +419,12 @@ export function useConversations(
       if (isAbortLikeError(error, controller.signal.aborted)) {
         if (!streamedText.trim()) {
           upsertAssistantMessage(UI_COPY.generationStopped, {
-            isError: true,
+            isError: false,
             forceDirection: 'rtl',
           });
         } else {
           upsertAssistantMessage(`${streamedText}\n\n${UI_COPY.generationStopped}`, {
-            isError: true,
+            isError: false,
           });
         }
         return;

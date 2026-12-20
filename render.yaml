@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: droe-server
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: NODE_ENV=development bun install --frozen-lockfile && bun run build
+    startCommand: node server.ts
+    healthCheckPath: /api/engine/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DROE_GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      # Secret — set manually in Render Dashboard > Environment (never commit values)
+      - key: DROE_GEMINI_API_KEY
+        sync: false
+      # Optional comma-separated extra HTTPS origins for CORS (Capacitor localhost origins are allowed by default)
+      - key: DROE_CORS_ALLOWED_ORIGINS
+        sync: false

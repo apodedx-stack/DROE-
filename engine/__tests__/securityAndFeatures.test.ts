@@ -847,6 +847,10 @@ test('Groq readiness: gsk_ secret redaction, URL normalization, SSE streaming, a
       await reader.cancel().catch(() => {});
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(engine.getActiveRequestCount(), 0);
+      assert.equal(
+        devTelemetry.getLogs().errors.some((e) => e.code === 'ABORTED'),
+        false
+      );
     } finally {
       await new Promise<void>((resolve, reject) =>
         apiServer.close((err) => (err ? reject(err) : resolve()))
@@ -858,3 +862,71 @@ test('Groq readiness: gsk_ secret redaction, URL normalization, SSE streaming, a
     );
   }
 });
+
+test('CORS allows Capacitor and configured trusted origins only and blocks untrusted origins', async () => {
+  const prevOrigins = process.env.DROE_CORS_ALLOWED_ORIGINS;
+  process.env.DROE_CORS_ALLOWED_ORIGINS = 'https://droe.example.com, *';
+
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(new EngineManager()));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // 1. Trusted Capacitor origins allowed on preflight and GET
+    for (const origin of ['https://localhost', 'capacitor://localhost', 'https://droe.example.com']) {
+      const preflight = await fetch(`${base}/api/engine/health`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type, Accept',
+        },
+      });
+      assert.equal(preflight.status, 204, `Expected 204 for ${origin}`);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
+      assert.equal(preflight.headers.get('vary'), 'Origin');
+
+      const getRes = await fetch(`${base}/api/engine/health`, {
+        headers: { Origin: origin },
+      });
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers.get('access-control-allow-origin'), origin);
+    }
+
+    // 2. Untrusted origins blocked on preflight and receive no ACAO header on GET
+    for (const evilOrigin of ['https://evil.example', 'https://localhost.evil.example', 'null']) {
+      const preflight = await fetch(`${base}/api/engine/health`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: evilOrigin,
+          'Access-Control-Request-Method': 'POST',
+        },
+      });
+      assert.equal(preflight.status, 403, `Expected 403 for ${evilOrigin}`);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+
+      const getRes = await fetch(`${base}/api/engine/health`, {
+        headers: { Origin: evilOrigin },
+      });
+      assert.equal(getRes.headers.get('access-control-allow-origin'), null);
+    }
+
+    // 3. Same-origin / no Origin header works without emitting ACAO wildcard
+    const noOriginRes = await fetch(`${base}/api/engine/health`);
+    assert.equal(noOriginRes.status, 200);
+    assert.equal(noOriginRes.headers.get('access-control-allow-origin'), null);
+  } finally {
+    if (prevOrigins === undefined) delete process.env.DROE_CORS_ALLOWED_ORIGINS;
+    else process.env.DROE_CORS_ALLOWED_ORIGINS = prevOrigins;
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+

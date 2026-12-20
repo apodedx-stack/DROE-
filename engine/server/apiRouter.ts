@@ -34,6 +34,73 @@ export interface EngineApiSecurityOptions {
   maxConcurrentStreamsGlobal?: number;
   actionGate?: ActionApprovalGate;
   devTelemetry?: DevTelemetryService;
+  allowedCorsOrigins?: string[];
+}
+
+const DEFAULT_CAPACITOR_ORIGINS = [
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+  'ionic://localhost',
+];
+
+const DEV_LOOPBACK_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+
+function normalizeCorsOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'capacitor:' &&
+      parsed.protocol !== 'ionic:'
+    ) {
+      return null;
+    }
+    return parsed.origin && parsed.origin !== 'null'
+      ? parsed.origin
+      : `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveTrustedCorsOrigins(explicitOrigins?: string[]): Set<string> {
+  const allowed = new Set<string>(DEFAULT_CAPACITOR_ORIGINS);
+
+  const envAppUrl = process.env.APP_URL?.trim();
+  if (envAppUrl) {
+    const normalized = normalizeCorsOrigin(envAppUrl);
+    if (normalized) allowed.add(normalized);
+  }
+
+  const envOriginsRaw = process.env.DROE_CORS_ALLOWED_ORIGINS?.trim();
+  if (envOriginsRaw) {
+    for (const part of envOriginsRaw.split(',')) {
+      const normalized = normalizeCorsOrigin(part);
+      if (normalized) allowed.add(normalized);
+    }
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    for (const origin of DEV_LOOPBACK_ORIGINS) {
+      allowed.add(origin);
+    }
+  }
+
+  if (explicitOrigins) {
+    for (const item of explicitOrigins) {
+      const normalized = normalizeCorsOrigin(item);
+      if (normalized) allowed.add(normalized);
+    }
+  }
+
+  return allowed;
 }
 
 function writeSseEvent(res: Response, event: string, data: unknown): void {
@@ -105,6 +172,34 @@ export function createEngineApiRouter(
   router.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
+
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (rawOrigin) {
+      res.setHeader('Vary', 'Origin');
+      const allowedOrigins = resolveTrustedCorsOrigins(securityOptions.allowedCorsOrigins);
+      const normalizedOrigin = normalizeCorsOrigin(rawOrigin);
+      const isTrustedOrigin = normalizedOrigin !== null && allowedOrigins.has(normalizedOrigin);
+
+      if (isTrustedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', normalizedOrigin);
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+        res.setHeader('Access-Control-Max-Age', '600');
+      }
+
+      if (req.method === 'OPTIONS') {
+        if (!isTrustedOrigin) {
+          res.status(403).end();
+          return;
+        }
+        res.status(204).end();
+        return;
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
     if (devTelemetry) {
       const started = Date.now();
       const cat = resolveLogCategory(req.path);
@@ -379,6 +474,7 @@ export function createEngineApiRouter(
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
       try {
@@ -400,12 +496,21 @@ export function createEngineApiRouter(
             ? error.toPayload()
             : engineManager.errorHandler.handle(error);
 
-        devTelemetry?.recordError({
-          source: 'engine',
-          code: payload.code,
-          messageAr: payload.messageAr,
-          messageEn: payload.messageEn,
-        });
+        if (payload.code === 'ABORTED') {
+          devTelemetry?.recordAudit({
+            level: 'info',
+            category: 'engine',
+            action: 'generation_stopped',
+            detail: payload.messageAr,
+          });
+        } else {
+          devTelemetry?.recordError({
+            source: 'engine',
+            code: payload.code,
+            messageAr: payload.messageAr,
+            messageEn: payload.messageEn,
+          });
+        }
 
         if (!res.writableEnded && !res.destroyed) {
           writeSseEvent(res, 'error', payload);

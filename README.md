@@ -4,7 +4,7 @@ DROE AI Project — Main development repository.
 
 ## Running & Hosting (Node.js + Express)
 
-DROE runs an Express 5 server (`server.ts`) natively on **Node.js 22** (`>=22.6.0 <23`), serving both the REST/SSE AI Engine API (`/api/engine/*`, `/api/dev/*`) and—when `NODE_ENV=production`—the compiled Vite frontend (`dist/`).
+DROE runs an Express 5 server (`server.ts`) natively on **Node.js 22** (`>=22.18.0 <23`), serving both the REST/SSE AI Engine API (`/api/engine/*`, `/api/dev/*`) and—when `NODE_ENV=production`—the compiled Vite frontend (`dist/`).
 
 - **Install dependencies (using `bun.lock`):** `NODE_ENV=development bun install --frozen-lockfile`
 - **Build:** `bun run build`

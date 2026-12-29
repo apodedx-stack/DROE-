@@ -122,9 +122,14 @@ test('Developer API masks all secrets, redacts agent approval tokens, enforces c
     assert.equal(settingsJson.securityPosture.personalDirectMode, true);
     assert.equal(settingsJson.securityPosture.secretsStrippedFromClient, true);
 
-    // 2. Agent monitor MUST NOT leak single-use approvalToken
+    // 2. Agent monitor MUST NOT leak any per-step single-use approvalToken or tokenHash
     const agentsText = await (await fetch(`${baseUrl}/api/dev/agents`)).text();
-    assert.equal(agentsText.includes(createdPlan.approvalToken), false);
+    for (const step of createdPlan.steps) {
+      if (step.approvalToken) {
+        assert.equal(agentsText.includes(step.approvalToken), false);
+      }
+    }
+    assert.equal(agentsText.includes('tokenHash'), false);
 
     // 3. Sensitive mutations MUST reject without confirmed: true
     for (const reqSpec of [

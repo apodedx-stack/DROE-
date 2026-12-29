@@ -13,7 +13,41 @@ export type ModelCapability =
   | 'arabic'
   | 'english'
   | 'reasoning'
-  | 'tools';
+  | 'coding'
+  | 'vision'
+  | 'tools'
+  | 'citations'
+  | 'structured_output'
+  | 'long_context'
+  | 'audio'
+  | 'video';
+
+export type TaskIntent =
+  | 'chat'
+  | 'reasoning'
+  | 'coding'
+  | 'research'
+  | 'multimodal'
+  | 'studio'
+  | 'agent';
+
+export type PrivacyTier = 'local' | 'self_hosted' | 'external_api';
+
+export type CostTier = 'free' | 'low' | 'medium' | 'high';
+
+export type LatencyTier = 'fast' | 'balanced' | 'deep';
+
+export type RoutingPreference =
+  | 'local-first'
+  | 'free-first'
+  | 'quality-first'
+  | 'latency-first';
+
+export type ModelHealthStatus =
+  | 'healthy'
+  | 'degraded'
+  | 'cooldown'
+  | 'unconfigured';
 
 export type EngineErrorCode =
   | 'ABORTED'
@@ -51,6 +85,61 @@ export interface ModelDescriptor {
   minRamGb: number;
   capabilities: ModelCapability[];
   isConfigured: boolean;
+  costTier?: CostTier;
+  latencyTier?: LatencyTier;
+  privacyTier?: PrivacyTier;
+}
+
+export interface ModelSpec {
+  id: string;
+  name: string;
+  providerId: string;
+  providerType: ModelProviderType;
+  family: string;
+  contextWindow: number;
+  capabilities: ModelCapability[];
+  costTier: CostTier;
+  latencyTier: LatencyTier;
+  privacyTier: PrivacyTier;
+  healthStatus: ModelHealthStatus;
+  cooldownUntil?: number;
+}
+
+export interface TaskClassificationResult {
+  intent: TaskIntent;
+  requiredCapabilities: ModelCapability[];
+  reason: string;
+  explicitOverride: boolean;
+}
+
+export interface GatewayRouteCandidate {
+  providerId: string;
+  modelId: string;
+  privacyTier: PrivacyTier;
+  costTier: CostTier;
+  latencyTier: LatencyTier;
+  score: number;
+  missingCapabilities: ModelCapability[];
+}
+
+export interface GatewayRouteDecision {
+  intent: TaskIntent;
+  classificationReason: string;
+  routingPreference: RoutingPreference;
+  privacyBoundary: PrivacyTier;
+  selectedProviderId: string;
+  selectedModelId: string;
+  usedFallback: boolean;
+  fallbackAttempts: number;
+  candidates: GatewayRouteCandidate[];
+}
+
+export interface GatewayTelemetrySnapshot {
+  totalRoutedRequests: number;
+  totalFallbacks: number;
+  countsByIntent: Partial<Record<TaskIntent, number>>;
+  countsByProvider: Record<string, number>;
+  cooldownProviders: Record<string, number>;
 }
 
 export interface ProviderGenerateInput {
@@ -121,23 +210,31 @@ export interface EngineWebSourceItem {
   date?: string;
 }
 
+export type EngineChatMode = 'default' | 'developer';
+
 export interface EngineChatRequest {
   conversationId: string;
   userId?: string;
   message: string;
   history?: EngineChatHistoryItem[];
+  mode?: EngineChatMode;
   projectContext?: EngineProjectContext;
   memoryContext?: EngineMemoryContextItem[];
   attachmentContexts?: EngineAttachmentContextItem[];
   webSources?: EngineWebSourceItem[];
   providerId?: string;
   modelId?: string;
+  taskIntent?: TaskIntent;
+  routingPreference?: RoutingPreference;
+  privacyBoundary?: PrivacyTier;
+  assetIds?: string[];
   systemPrompt?: string;
   temperature?: number;
   maxTokens?: number;
 }
 
 export interface StreamCallbacks {
+  onRouteMeta?: (meta: GatewayRouteDecision) => void;
   onStart?: (meta: { requestId: string; providerId: string; modelId: string }) => void;
   onDelta?: (delta: string) => void;
   onDone?: (result: {
@@ -164,4 +261,75 @@ export interface HardwareProfile {
     approxRamGb: number;
     deploymentMode: 'local-cpu' | 'free-cloud-api';
   }>;
+}
+
+export type AssetKind = 'file' | 'image' | 'audio' | 'video' | 'draft' | 'report';
+
+export interface AssetScope {
+  userId: string;
+  mode: EngineChatMode;
+  projectId?: string;
+}
+
+export interface AssetMetadata {
+  id: string;
+  hash: string;
+  filename: string;
+  fileType: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: AssetKind;
+  userId: string;
+  mode: EngineChatMode;
+  projectId?: string;
+  extractedSummary: string;
+  chunksCount: number;
+  warnings?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocumentChunk {
+  id: string;
+  assetId: string;
+  index: number;
+  text: string;
+  tokenEstimate: number;
+  charStart: number;
+  charEnd: number;
+}
+
+export interface ChunkSearchResult {
+  assetId: string;
+  filename: string;
+  fileType: string;
+  chunkId: string;
+  chunkIndex: number;
+  text: string;
+  score: number;
+}
+
+export interface SessionDigestState {
+  sessionKey: string;
+  summary: string;
+  compressedMessageCount: number;
+  lastCompressedAt: number;
+  updatedAt: number;
+}
+
+export interface ContextBudgetReport {
+  intent: TaskIntent;
+  totalBudgetChars: number;
+  usedChars: number;
+  priority1Chars: number;
+  priority2Chars: number;
+  priority3Chars: number;
+  priority4Chars: number;
+  priority5Chars: number;
+  includedMemories: number;
+  includedAttachments: number;
+  includedSources: number;
+  includedHistoryMessages: number;
+  compressedHistoryMessages: number;
+  hasSessionDigest: boolean;
 }

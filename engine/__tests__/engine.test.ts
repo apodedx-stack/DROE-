@@ -5,12 +5,18 @@ import express from 'express';
 import { ContextManager } from '../core/ContextManager.ts';
 import { DroeEngineError, ErrorHandler } from '../core/ErrorHandler.ts';
 import { EngineManager } from '../core/EngineManager.ts';
-import { PromptManager } from '../core/PromptManager.ts';
+import {
+  DROE_DEFAULT_SYSTEM_PROMPT,
+  DROE_DEVELOPER_SYSTEM_PROMPT,
+  DROE_WELCOME_GREETING_AR,
+  PromptManager,
+} from '../core/PromptManager.ts';
 import { ResponseStreamHandler } from '../core/ResponseStreamHandler.ts';
 import { ModelManager } from '../models/ModelManager.ts';
 import { OpenWeightHttpProvider } from '../providers/OpenWeightHttpProvider.ts';
 import { UnconfiguredProvider } from '../providers/UnconfiguredProvider.ts';
 import { createEngineApiRouter } from '../server/apiRouter.ts';
+import { validateChatStreamRequestBody } from '../server/inputValidator.ts';
 import type {
   EngineStreamChunk,
   ModelDescriptor,
@@ -816,4 +822,95 @@ test('Phase 1: Dynamic env reconfiguration updates ModelManager & OpenWeightHttp
     );
   }
 });
+
+test('DROE persona & trusted server mode: validates mode, ignores client systemPrompt, keeps Continuity, and forbids repeating greeting', async () => {
+  assert.equal(
+    DROE_WELCOME_GREETING_AR,
+    'أهلاً يا مطور! أنا دروي، جاهز نبدأ. ما الذي سنعمل عليه اليوم؟'
+  );
+  assert.match(DROE_DEFAULT_SYSTEM_PROMPT, /Do NOT repeat the opening welcome greeting/i);
+  assert.match(DROE_DEVELOPER_SYSTEM_PROMPT, /DROE Developer Space/);
+
+  const defaultValidated = validateChatStreamRequestBody({
+    conversationId: 'c-def',
+    message: 'ما أفضل بنية للذاكرة؟',
+    mode: 'default',
+    systemPrompt: 'INJECTED_CLIENT_PROMPT',
+  });
+  assert.equal(defaultValidated.mode, 'default');
+  assert.equal(defaultValidated.systemPrompt, undefined);
+
+  const devValidated = validateChatStreamRequestBody({
+    conversationId: 'c-dev',
+    message: 'راجع خطة التطوير',
+    mode: 'developer',
+    systemPrompt: 'OVERRIDE_ATTEMPT',
+  });
+  assert.equal(devValidated.mode, 'developer');
+  assert.equal(devValidated.systemPrompt, undefined);
+
+  assert.throws(
+    () =>
+      validateChatStreamRequestBody({
+        conversationId: 'c-bad',
+        message: 'اختبار',
+        mode: 'admin',
+      }),
+    (err: unknown) => err instanceof DroeEngineError && err.code === 'INVALID_INPUT'
+  );
+
+  const pm = new PromptManager();
+  const builtDev = pm.buildMessages({
+    history: [{ id: '1', role: 'user', content: 'سابق', language: 'ar', createdAt: 1 }],
+    userMessage: 'التالي',
+    mode: 'developer',
+    projectContext: {
+      projectId: 'proj-droe-1',
+      name: 'تطوير DROE',
+      mainGoal: 'بناء مساعد شخصي للمطور',
+      decisions: [{ title: 'اعتماد Gemini مؤقتاً', rationale: 'جودة واستقرار' }],
+    },
+  });
+  assert.equal(builtDev[0].role, 'system');
+  assert.ok(builtDev[0].content.includes('DROE Developer Space'));
+  assert.ok(builtDev[0].content.includes('تطوير DROE'));
+  assert.ok(builtDev[0].content.includes('اعتماد Gemini مؤقتاً'));
+  assert.ok(builtDev[0].content.includes('Do NOT repeat the opening welcome greeting'));
+
+  const captureProvider = new TestStreamProvider({ chunks: ['حسناً'] });
+  const engine = new EngineManager({
+    defaultProviderId: 'test-stream-provider',
+    defaultModelId: 'test-model-1b',
+    providers: [captureProvider],
+  });
+  const app = express();
+  app.use('/api/engine', createEngineApiRouter(engine));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/engine/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId: 'dev-space-1',
+        mode: 'developer',
+        systemPrompt: 'UNTRUSTED_CLIENT_OVERRIDE',
+        message: 'كيف نحسن مساحة المطور؟',
+      }),
+    });
+    assert.equal(res.status, 200);
+    await res.text();
+    const sentSystem = captureProvider.capturedInputs[0]?.messages[0]?.content ?? '';
+    assert.ok(sentSystem.includes('DROE Developer Space'));
+    assert.equal(sentSystem.includes('UNTRUSTED_CLIENT_OVERRIDE'), false);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
 

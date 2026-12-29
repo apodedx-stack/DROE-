@@ -16,6 +16,7 @@ import {
 } from '../media/mediaProviderService.ts';
 import { searchVerifiedWebSources } from '../search/webSearchService.ts';
 import { InMemoryRateLimiter } from '../server/rateLimiter.ts';
+import { verifyDroeDataDir } from '../server/dataDir.ts';
 import type { DevTelemetryService } from './devTelemetryService.ts';
 
 const execFileAsync = promisify(execFile);
@@ -25,6 +26,7 @@ export interface DevControlRouterDeps {
   actionGate: ActionApprovalGate;
   devTelemetry: DevTelemetryService;
   dataDir?: string;
+  dataDirSource?: 'env' | 'default';
 }
 
 type DiagnosticSuiteKind = 'health' | 'connections' | 'typescript' | 'tests';
@@ -39,6 +41,7 @@ interface EnvVarSpec {
 const ENV_SPEC_LIST: EnvVarSpec[] = [
   { name: 'PORT', category: 'server', isSecret: false, purposeAr: 'منفذ تشغيل الخادم' },
   { name: 'NODE_ENV', category: 'server', isSecret: false, purposeAr: 'بيئة التشغيل (development/production)' },
+  { name: 'DROE_DATA_DIR', category: 'server', isSecret: false, purposeAr: 'مسار مجلد بيانات الخادم (الافتراضي: .droe-data عند عدم التحديد)' },
   { name: 'DROE_ACTIVE_PROVIDER', category: 'engine', isSecret: false, purposeAr: 'مزود الذكاء الاصطناعي النشط' },
   { name: 'DROE_ACTIVE_MODEL', category: 'engine', isSecret: false, purposeAr: 'النموذج الافتراضي المختار' },
   { name: 'GEMINI_API_KEY', category: 'engine', isSecret: true, purposeAr: 'مفتاح Gemini API الأساسي (محجوز/مدار من المنصة، سري على الخادم فقط)' },
@@ -71,6 +74,7 @@ const ENV_SPEC_LIST: EnvVarSpec[] = [
 export function createDevControlRouter(deps: DevControlRouterDeps) {
   const router = express.Router();
   const dataDir = deps.dataDir ?? path.resolve(process.cwd(), '.droe-data');
+  const dataDirSource = deps.dataDirSource ?? 'default';
   let maintenanceReadOnly = false;
   let activeDiagnosticLock = false;
 
@@ -689,12 +693,29 @@ export function createDevControlRouter(deps: DevControlRouterDeps) {
       serverFiles = [];
     }
 
+    const verification = verifyDroeDataDir(dataDir);
+    const gateStorage = deps.actionGate.getStorageHealth();
+
     res.json({
       databaseStatus: {
         relationalDbConfigured: false,
         cloudDbMode: 'local-first',
+        dataDirSource,
+        durabilityVerified: false,
         noteAr:
-          'لا توجد قاعدة بيانات سحابية خارجية مفعلة حالياً؛ يعمل التخزين المحلي في المتصفح (Local Storage) مع حفظ ملفات المطور المؤمنة في .droe-data على الخادم.',
+          dataDirSource === 'env'
+            ? 'يُستخدم المسار المحدد عبر DROE_DATA_DIR مع حفظ ذري. يجب التحقق من إعداد القرص الدائم في لوحة الاستضافة (Enzonic) وعدم افتراض بقاء البيانات عند إعادة إنشاء الحاوية.'
+            : 'لا توجد قاعدة بيانات سحابية خارجية مفعلة حالياً؛ يعمل التخزين المحلي في المتصفح (Local Storage) مع حفظ ملفات الخادم في المسار الافتراضي (.droe-data). يجب التحقق من وجود قرص دائم في لوحة الاستضافة (Enzonic).',
+      },
+      dataDirectoryHealth: {
+        source: dataDirSource,
+        exists: verification.exists,
+        isDirectory: verification.isDirectory,
+        readable: verification.readable,
+        writable: verification.writable,
+        selfCheckPassed: verification.selfCheckPassed,
+        durabilityVerified: verification.durabilityVerified,
+        warning: gateStorage.warning ?? verification.errorAr ?? null,
       },
       syncStatus: getServerCloudSyncStatus(),
       fileAnalyzerPolicy: {

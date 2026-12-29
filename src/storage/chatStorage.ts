@@ -49,12 +49,22 @@ export function normalizeStoredConversation(raw: unknown): Conversation | null {
       ? raw.updatedAt
       : createdAt;
 
+  const kind = raw.kind === 'developer' ? 'developer' : undefined;
+  const projectId =
+    typeof raw.projectId === 'string' && raw.projectId.trim()
+      ? raw.projectId.trim()
+      : undefined;
+  const pinned = raw.pinned === true;
+
   return {
     id: raw.id.trim(),
     title: raw.title.trim() || 'محادثة محفوظة',
     messages,
     createdAt,
     updatedAt,
+    ...(kind ? { kind } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(pinned ? { pinned: true } : {}),
   };
 }
 
@@ -185,5 +195,32 @@ export function saveActiveConversationId(id: string | null): void {
     }
   } catch {
     // Ignore active ID storage error gracefully
+  }
+}
+
+export function loadActiveDeveloperConversationId(): string | null {
+  try {
+    return window.localStorage.getItem(
+      APP_CONFIG.storageKeys.activeDeveloperConversationId
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveDeveloperConversationId(id: string | null): void {
+  try {
+    if (id) {
+      window.localStorage.setItem(
+        APP_CONFIG.storageKeys.activeDeveloperConversationId,
+        id
+      );
+    } else {
+      window.localStorage.removeItem(
+        APP_CONFIG.storageKeys.activeDeveloperConversationId
+      );
+    }
+  } catch {
+    // Ignore active developer ID storage error gracefully
   }
 }

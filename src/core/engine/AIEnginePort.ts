@@ -55,21 +55,67 @@ export interface WebSearchResultPayload {
   retrievedAt: string;
 }
 
+export type AgentRiskLevelPayload =
+  | 'safe'
+  | 'requires_approval'
+  | 'sensitive'
+  | 'prohibited';
+
+export type AgentStepStatusPayload =
+  | 'pending'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'rejected'
+  | 'executed'
+  | 'cancelled'
+  | 'blocked'
+  | 'failed';
+
+export type AgentAuditDecisionPayload =
+  | 'auto_executed'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'blocked'
+  | 'expired'
+  | 'prohibited'
+  | 'not_implemented'
+  | 'token_reissued';
+
 export interface AgentPlanStepPayload {
+  stepId: string;
   stepNumber: number;
   title: string;
   actionType: string;
+  riskLevel: AgentRiskLevelPayload;
   description: string;
+  expectedOutcome: string;
+  status: AgentStepStatusPayload;
+  requiresApproval: boolean;
+  requiresExtraConfirmation: boolean;
+  isDeviceActionStub: boolean;
+  approvalToken?: string;
+  tokenExpiresAt?: number;
+  tokenUsed: boolean;
+}
+
+export type AgentScopeModePayload = 'default' | 'developer';
+
+export interface AgentScopePayload {
+  mode: AgentScopeModePayload;
+  conversationId: string;
 }
 
 export interface AgentPlanPayload {
   planId: string;
+  conversationId: string;
+  mode: AgentScopeModePayload;
   goal: string;
   projectId?: string;
-  approvalToken: string;
   requiresApproval: true;
   createdAt: number;
-  status: 'awaiting_approval' | 'executed' | 'failed';
+  expiresAt: number;
+  status: 'awaiting_approval' | 'in_progress' | 'executed' | 'cancelled' | 'failed';
   steps: AgentPlanStepPayload[];
 }
 
@@ -99,8 +145,15 @@ export type AgentAppliedActionPayload =
 export interface AgentExecutionLogPayload {
   id: string;
   planId: string;
+  conversationId: string;
+  mode: AgentScopeModePayload;
+  stepId?: string;
+  actionType?: string;
+  riskLevel: AgentRiskLevelPayload;
+  userDecision: AgentAuditDecisionPayload;
   goal: string;
-  status: 'blocked' | 'executed' | 'failed';
+  expectedOutcome?: string;
+  status: 'blocked' | 'executed' | 'failed' | 'reissued';
   message: string;
   timestamp: number;
   outputs: string[];
@@ -169,11 +222,14 @@ export interface EngineHealthPayload {
   models: EngineHealthModel[];
 }
 
+export type EngineChatModeInput = 'default' | 'developer';
+
 export interface EngineGenerateRequest {
   conversationId: string;
   userId?: string;
   prompt: string;
   history: EngineMessageInput[];
+  mode?: EngineChatModeInput;
   providerId?: string;
   modelId?: string;
   projectContext?: EngineProjectContextInput;
@@ -201,4 +257,54 @@ export interface AIEnginePort {
   readonly id: string;
   readonly isConnected: boolean;
   generateReply(request: EngineGenerateRequest): Promise<EngineGenerateResponse>;
+}
+
+export type LibraryAssetKindPayload =
+  | 'file'
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'draft'
+  | 'report';
+
+export interface LibraryAssetScopePayload {
+  userId?: string;
+  mode: EngineChatModeInput;
+  projectId?: string;
+}
+
+export interface LibraryAssetMetadataPayload {
+  id: string;
+  hash: string;
+  filename: string;
+  fileType: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: LibraryAssetKindPayload;
+  userId: string;
+  mode: EngineChatModeInput;
+  projectId?: string;
+  extractedSummary: string;
+  chunksCount: number;
+  warnings?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LibraryChunkSearchResultPayload {
+  assetId: string;
+  filename: string;
+  fileType: string;
+  chunkId: string;
+  chunkIndex: number;
+  text: string;
+  score: number;
+}
+
+export interface SessionDigestPayload {
+  sessionKey: string;
+  summary: string;
+  compressedMessageCount: number;
+  lastCompressedAt: number;
+  updatedAt: number;
 }

@@ -1,17 +1,33 @@
-import type { ModelDescriptor, ModelProvider } from '../types.ts';
+import type {
+  EngineAttachmentContextItem,
+  EngineChatMode,
+  EngineWebSourceItem,
+  GatewayRouteDecision,
+  GatewayTelemetrySnapshot,
+  ModelDescriptor,
+  ModelProvider,
+  ModelSpec,
+  PrivacyTier,
+  RoutingPreference,
+  TaskIntent,
+} from '../types.ts';
 import { DroeEngineError } from '../core/ErrorHandler.ts';
+import { CapabilityRouter } from '../gateway/CapabilityRouter.ts';
 
 export class ModelManager {
   private readonly providers = new Map<string, ModelProvider>();
+  public readonly router: CapabilityRouter;
   private pinnedProviderId?: string;
   private pinnedModelId?: string;
 
   constructor(params: {
     defaultProviderId?: string;
     defaultModelId?: string;
+    router?: CapabilityRouter;
   } = {}) {
     this.pinnedProviderId = params.defaultProviderId;
     this.pinnedModelId = params.defaultModelId;
+    this.router = params.router ?? new CapabilityRouter();
   }
 
   public setActiveOverride(providerId: string, modelId?: string): void {
@@ -134,5 +150,45 @@ export class ModelManager {
     }
 
     return { provider, modelId: chosenModelId };
+  }
+
+  public listModelSpecs(): ModelSpec[] {
+    return this.router.buildModelSpecs(Array.from(this.providers.values()));
+  }
+
+  public getGatewayTelemetry(): GatewayTelemetrySnapshot {
+    return this.router.getTelemetrySnapshot();
+  }
+
+  public planGatewayRoute(params: {
+    message: string;
+    mode?: EngineChatMode;
+    requestedIntent?: TaskIntent;
+    attachmentContexts?: EngineAttachmentContextItem[];
+    webSources?: EngineWebSourceItem[];
+    requestedProviderId?: string;
+    requestedModelId?: string;
+    routingPreference?: RoutingPreference;
+    privacyBoundary?: PrivacyTier;
+  }): {
+    decision: GatewayRouteDecision;
+    orderedTargets: Array<{ provider: ModelProvider; modelId: string; spec: ModelSpec }>;
+  } {
+    return this.router.planRoute({
+      providers: Array.from(this.providers.values()),
+      defaultProviderId: this.getDefaultProviderId(),
+      defaultModelId: this.getDefaultModelId(),
+      preferDefaultOrder:
+        this.pinnedProviderId !== undefined && !params.routingPreference,
+      message: params.message,
+      mode: params.mode,
+      requestedIntent: params.requestedIntent,
+      attachmentContexts: params.attachmentContexts,
+      webSources: params.webSources,
+      requestedProviderId: params.requestedProviderId?.trim() || undefined,
+      requestedModelId: params.requestedModelId?.trim() || undefined,
+      routingPreference: params.routingPreference,
+      privacyBoundary: params.privacyBoundary,
+    });
   }
 }

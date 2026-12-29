@@ -2,15 +2,21 @@ import type {
   AgentAppliedActionPayload,
   AgentExecutionLogPayload,
   AgentPlanPayload,
+  AgentScopePayload,
   AIEnginePort,
   CloudSyncStatusPayload,
   EngineGenerateRequest,
   EngineGenerateResponse,
   EngineHealthPayload,
   ExtractedAttachmentPayload,
+  LibraryAssetKindPayload,
+  LibraryAssetMetadataPayload,
+  LibraryAssetScopePayload,
+  LibraryChunkSearchResultPayload,
   MediaAssetKindPayload,
   MediaCapabilityStatusPayload,
   MediaGenerationOutputPayload,
+  SessionDigestPayload,
   StudioGenerateOutputPayload,
   WebSearchResultPayload,
 } from './AIEnginePort';
@@ -249,13 +255,19 @@ export class HttpEngineAdapter implements AIEnginePort {
 
   public async planAgentTask(
     goal: string,
+    scope: AgentScopePayload,
     projectId?: string
   ): Promise<{ plan: AgentPlanPayload }> {
     const baseUrl = this.getBaseUrl();
     const response = await fetch(`${baseUrl}/api/engine/agent/plan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ goal, projectId }),
+      body: JSON.stringify({
+        goal,
+        projectId,
+        mode: scope.mode,
+        conversationId: scope.conversationId,
+      }),
     });
     if (!response.ok) {
       throw await parseErrorResponse(response);
@@ -265,6 +277,7 @@ export class HttpEngineAdapter implements AIEnginePort {
 
   public async executeAgentPlan(
     planId: string,
+    scope: AgentScopePayload,
     approvalToken: string,
     approved: boolean
   ): Promise<{
@@ -276,7 +289,13 @@ export class HttpEngineAdapter implements AIEnginePort {
     const response = await fetch(`${baseUrl}/api/engine/agent/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ planId, approvalToken, approved }),
+      body: JSON.stringify({
+        planId,
+        mode: scope.mode,
+        conversationId: scope.conversationId,
+        approvalToken,
+        approved,
+      }),
     });
     if (!response.ok) {
       throw await parseErrorResponse(response);
@@ -288,9 +307,151 @@ export class HttpEngineAdapter implements AIEnginePort {
     };
   }
 
-  public async getAgentLogs(): Promise<{ logs: AgentExecutionLogPayload[] }> {
+  public async executeAgentStep(input: {
+    planId: string;
+    stepId: string;
+    mode: AgentScopePayload['mode'];
+    conversationId: string;
+    approvalToken?: string;
+    approved?: boolean;
+    extraConfirmed?: boolean;
+  }): Promise<{
+    plan: AgentPlanPayload;
+    step: AgentPlanPayload['steps'][number];
+    log: AgentExecutionLogPayload;
+    appliedActions: AgentAppliedActionPayload[];
+  }> {
     const baseUrl = this.getBaseUrl();
-    const response = await fetch(`${baseUrl}/api/engine/agent/logs`);
+    const response = await fetch(`${baseUrl}/api/engine/agent/step/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      plan: AgentPlanPayload;
+      step: AgentPlanPayload['steps'][number];
+      log: AgentExecutionLogPayload;
+      appliedActions: AgentAppliedActionPayload[];
+    };
+  }
+
+  public async rejectAgentStep(
+    planId: string,
+    stepId: string,
+    scope: AgentScopePayload,
+    reason?: string
+  ): Promise<{
+    plan: AgentPlanPayload;
+    step: AgentPlanPayload['steps'][number];
+    log: AgentExecutionLogPayload;
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/step/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId,
+        stepId,
+        mode: scope.mode,
+        conversationId: scope.conversationId,
+        reason,
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      plan: AgentPlanPayload;
+      step: AgentPlanPayload['steps'][number];
+      log: AgentExecutionLogPayload;
+    };
+  }
+
+  public async reissueAgentStepToken(
+    planId: string,
+    stepId: string,
+    scope: AgentScopePayload
+  ): Promise<{
+    plan: AgentPlanPayload;
+    step: AgentPlanPayload['steps'][number];
+    log: AgentExecutionLogPayload;
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/step/reissue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId,
+        stepId,
+        mode: scope.mode,
+        conversationId: scope.conversationId,
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      plan: AgentPlanPayload;
+      step: AgentPlanPayload['steps'][number];
+      log: AgentExecutionLogPayload;
+    };
+  }
+
+  public async cancelAgentPlan(
+    planId: string,
+    scope: AgentScopePayload,
+    reason?: string
+  ): Promise<{
+    plan: AgentPlanPayload;
+    log: AgentExecutionLogPayload;
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/agent/plan/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId,
+        mode: scope.mode,
+        conversationId: scope.conversationId,
+        reason,
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      plan: AgentPlanPayload;
+      log: AgentExecutionLogPayload;
+    };
+  }
+
+  public async getAgentPlans(
+    scope: AgentScopePayload
+  ): Promise<{ plans: AgentPlanPayload[] }> {
+    const baseUrl = this.getBaseUrl();
+    const params = new URLSearchParams({
+      mode: scope.mode,
+      conversationId: scope.conversationId,
+    });
+    const response = await fetch(`${baseUrl}/api/engine/agent/plans?${params.toString()}`);
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { plans: AgentPlanPayload[] };
+  }
+
+  public async getAgentLogs(
+    scope: AgentScopePayload
+  ): Promise<{ logs: AgentExecutionLogPayload[] }> {
+    const baseUrl = this.getBaseUrl();
+    const params = new URLSearchParams({
+      mode: scope.mode,
+      conversationId: scope.conversationId,
+    });
+    const response = await fetch(`${baseUrl}/api/engine/agent/logs?${params.toString()}`);
     if (!response.ok) {
       throw await parseErrorResponse(response);
     }
@@ -356,6 +517,135 @@ export class HttpEngineAdapter implements AIEnginePort {
     return (await response.json()) as CloudSyncStatusPayload;
   }
 
+  public async listLibraryAssets(
+    scope: LibraryAssetScopePayload,
+    filter?: {
+      kind?: LibraryAssetKindPayload;
+      query?: string;
+      limit?: number;
+    }
+  ): Promise<{ assets: LibraryAssetMetadataPayload[] }> {
+    const baseUrl = this.getBaseUrl();
+    const params = new URLSearchParams({
+      userId: scope.userId || 'local-user',
+      mode: scope.mode,
+    });
+    if (scope.projectId) params.set('projectId', scope.projectId);
+    if (filter?.kind) params.set('kind', filter.kind);
+    if (filter?.query?.trim()) params.set('query', filter.query.trim());
+    if (filter?.limit) params.set('limit', String(filter.limit));
+
+    const response = await fetch(`${baseUrl}/api/engine/library/assets?${params.toString()}`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { assets: LibraryAssetMetadataPayload[] };
+  }
+
+  public async uploadLibraryAsset(
+    file: File,
+    scope: LibraryAssetScopePayload,
+    kind?: LibraryAssetKindPayload
+  ): Promise<{
+    asset: LibraryAssetMetadataPayload;
+    truncated: boolean;
+    warnings: string[];
+    untrustedNotice: string;
+  }> {
+    const baseUrl = this.getBaseUrl();
+    const base64Content = await readFileAsBase64(file);
+    const response = await fetch(`${baseUrl}/api/engine/library/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        base64Content,
+        kind,
+        userId: scope.userId || 'local-user',
+        mode: scope.mode,
+        ...(scope.projectId ? { projectId: scope.projectId } : {}),
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as {
+      asset: LibraryAssetMetadataPayload;
+      truncated: boolean;
+      warnings: string[];
+      untrustedNotice: string;
+    };
+  }
+
+  public async deleteLibraryAsset(
+    assetId: string,
+    scope: LibraryAssetScopePayload
+  ): Promise<{ deleted: boolean }> {
+    const baseUrl = this.getBaseUrl();
+    const params = new URLSearchParams({
+      userId: scope.userId || 'local-user',
+      mode: scope.mode,
+    });
+    if (scope.projectId) params.set('projectId', scope.projectId);
+    const response = await fetch(
+      `${baseUrl}/api/engine/library/assets/${encodeURIComponent(assetId)}?${params.toString()}`,
+      { method: 'DELETE' }
+    );
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { deleted: boolean };
+  }
+
+  public async searchLibraryChunks(
+    query: string,
+    scope: LibraryAssetScopePayload,
+    options?: { assetIds?: string[]; limit?: number }
+  ): Promise<{ results: LibraryChunkSearchResultPayload[] }> {
+    const baseUrl = this.getBaseUrl();
+    const response = await fetch(`${baseUrl}/api/engine/library/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query,
+        userId: scope.userId || 'local-user',
+        mode: scope.mode,
+        ...(scope.projectId ? { projectId: scope.projectId } : {}),
+        ...(options?.assetIds ? { assetIds: options.assetIds } : {}),
+        ...(options?.limit ? { limit: options.limit } : {}),
+      }),
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { results: LibraryChunkSearchResultPayload[] };
+  }
+
+  public async fetchSessionDigest(params: {
+    conversationId: string;
+    userId?: string;
+    mode: LibraryAssetScopePayload['mode'];
+    projectId?: string;
+  }): Promise<{ digest: SessionDigestPayload | null }> {
+    const baseUrl = this.getBaseUrl();
+    const qs = new URLSearchParams({
+      conversationId: params.conversationId,
+      userId: params.userId || 'local-user',
+      mode: params.mode,
+    });
+    if (params.projectId) qs.set('projectId', params.projectId);
+    const response = await fetch(`${baseUrl}/api/engine/context/digest?${qs.toString()}`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as { digest: SessionDigestPayload | null };
+  }
+
   public async generateReply(
     request: EngineGenerateRequest
   ): Promise<EngineGenerateResponse> {
@@ -389,6 +679,7 @@ export class HttpEngineAdapter implements AIEnginePort {
           userId: request.userId,
           message: request.prompt,
           history: request.history,
+          mode: request.mode,
           providerId: request.providerId,
           modelId: request.modelId,
           projectContext: request.projectContext,

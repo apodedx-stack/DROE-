@@ -11,10 +11,15 @@ export interface ChatMessage {
   isError?: boolean;
 }
 
+export type ConversationKind = 'chat' | 'developer';
+
 export interface Conversation {
   id: string;
   title: string;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
+  kind?: ConversationKind;
+  projectId?: string;
+  pinned?: boolean;
 }

@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
 import type {
   ConversationSession,
+  EngineAttachmentContextItem,
+  EngineChatMode,
   EngineChatRequest,
   EngineMessage,
   StreamCallbacks,
 } from '../types.ts';
+import type { ChunkIndexer } from '../context/ChunkIndexer.ts';
+import { ContextBudgeter } from '../context/ContextBudgeter.ts';
+import { SessionDigestStore } from '../context/SessionDigest.ts';
 import type { ModelManager } from '../models/ModelManager.ts';
 import type { ContextManager } from './ContextManager.ts';
 import { DroeEngineError, type ErrorHandler } from './ErrorHandler.ts';
@@ -16,6 +21,9 @@ export class ConversationOrchestrator {
   private readonly activeRequests = new Map<string, AbortController>();
   private readonly modelManager: ModelManager;
   private readonly contextManager: ContextManager;
+  private readonly contextBudgeter: ContextBudgeter;
+  private readonly sessionDigests: SessionDigestStore;
+  private readonly chunkIndexer?: ChunkIndexer;
   private readonly promptManager: PromptManager;
   private readonly streamHandler: ResponseStreamHandler;
   private readonly errorHandler: ErrorHandler;
@@ -26,6 +34,9 @@ export class ConversationOrchestrator {
   constructor(deps: {
     modelManager: ModelManager;
     contextManager: ContextManager;
+    contextBudgeter?: ContextBudgeter;
+    sessionDigests?: SessionDigestStore;
+    chunkIndexer?: ChunkIndexer;
     promptManager: PromptManager;
     streamHandler: ResponseStreamHandler;
     errorHandler: ErrorHandler;
@@ -35,6 +46,9 @@ export class ConversationOrchestrator {
   }) {
     this.modelManager = deps.modelManager;
     this.contextManager = deps.contextManager;
+    this.contextBudgeter = deps.contextBudgeter ?? new ContextBudgeter();
+    this.sessionDigests = deps.sessionDigests ?? new SessionDigestStore();
+    this.chunkIndexer = deps.chunkIndexer;
     this.promptManager = deps.promptManager;
     this.streamHandler = deps.streamHandler;
     this.errorHandler = deps.errorHandler;
@@ -75,7 +89,8 @@ export class ConversationOrchestrator {
   public buildScopedSessionKey(
     conversationId: string,
     userId = 'local-user',
-    projectId = 'global'
+    projectId = 'global',
+    mode: EngineChatMode = 'default'
   ): string {
     const cleanConv = conversationId.trim() || 'default';
     if (cleanConv.includes('::')) {
@@ -83,21 +98,28 @@ export class ConversationOrchestrator {
     }
     const userScope = userId.trim() || 'local-user';
     const projectScope = projectId.trim() || 'global';
-    return `${userScope}::${projectScope}::${cleanConv}`;
+    const modeScope: EngineChatMode = mode === 'developer' ? 'developer' : 'default';
+    if (modeScope === 'default') {
+      // Preserve legacy 3-part key format for default user conversations
+      return `${userScope}::${projectScope}::${cleanConv}`;
+    }
+    // Strictly isolate developer sessions in a dedicated namespace
+    return `${userScope}::${modeScope}::${projectScope}::${cleanConv}`;
   }
 
   public getSession(
     conversationId: string,
     userId = 'local-user',
-    projectId = 'global'
+    projectId = 'global',
+    mode: EngineChatMode = 'default'
   ): ConversationSession | null {
     const direct = this.sessions.get(conversationId.trim());
-    if (direct) {
+    if (direct && mode === 'default') {
       return direct;
     }
     return (
       this.sessions.get(
-        this.buildScopedSessionKey(conversationId, userId, projectId)
+        this.buildScopedSessionKey(conversationId, userId, projectId, mode)
       ) ?? null
     );
   }
@@ -105,12 +127,13 @@ export class ConversationOrchestrator {
   public deleteSession(
     conversationId: string,
     userId = 'local-user',
-    projectId = 'global'
+    projectId = 'global',
+    mode: EngineChatMode = 'default'
   ): boolean {
-    const direct = this.sessions.delete(conversationId.trim());
-    const scoped = this.sessions.delete(
-      this.buildScopedSessionKey(conversationId, userId, projectId)
-    );
+    const key = this.buildScopedSessionKey(conversationId, userId, projectId, mode);
+    const direct = mode === 'default' ? this.sessions.delete(conversationId.trim()) : false;
+    const scoped = this.sessions.delete(key);
+    this.sessionDigests.deleteDigest(key);
     return direct || scoped;
   }
 
@@ -144,7 +167,11 @@ export class ConversationOrchestrator {
 
   private trimSessionMessages(session: ConversationSession): void {
     if (session.messages.length > this.maxMessagesPerSession) {
-      session.messages.splice(0, session.messages.length - this.maxMessagesPerSession);
+      const evicted = session.messages.splice(
+        0,
+        session.messages.length - this.maxMessagesPerSession
+      );
+      this.sessionDigests.updateDigest(session.id, evicted);
     }
   }
 
@@ -180,7 +207,13 @@ export class ConversationOrchestrator {
       const cleanMessage = this.contextManager.validateUserInput(request.message);
       const userScope = request.userId?.trim() || 'local-user';
       const projectScope = request.projectContext?.projectId?.trim() || 'global';
-      const scopedSessionKey = `${userScope}::${projectScope}::${request.conversationId.trim() || 'default'}`;
+      const modeScope: EngineChatMode = request.mode === 'developer' ? 'developer' : 'default';
+      const scopedSessionKey = this.buildScopedSessionKey(
+        request.conversationId,
+        userScope,
+        projectScope,
+        modeScope
+      );
       const session = this.getOrCreateSession(scopedSessionKey);
 
       const sanitizedHistory: EngineMessage[] = Array.isArray(request.history)
@@ -211,7 +244,29 @@ export class ConversationOrchestrator {
 
       const effectiveHistory =
         sanitizedHistory.length > 0 ? sanitizedHistory : session.messages;
-      const contextWindow = this.contextManager.selectContextWindow(effectiveHistory);
+
+      // Retrieve only relevant indexed chunks from requested Library assets within scope
+      let mergedAttachments: EngineAttachmentContextItem[] = [
+        ...(request.attachmentContexts ?? []),
+      ];
+      if (this.chunkIndexer && request.assetIds && request.assetIds.length > 0) {
+        const retrieved = await this.chunkIndexer.search(cleanMessage, {
+          scope: {
+            userId: userScope,
+            mode: modeScope,
+            projectId:
+              request.projectContext?.projectId?.trim() || undefined,
+          },
+          assetIds: request.assetIds,
+          limit: 4,
+        });
+        const chunkAttachments: EngineAttachmentContextItem[] = retrieved.map((r) => ({
+          filename: `${r.filename} [مقطع #${r.chunkIndex + 1}]`,
+          fileType: r.fileType,
+          extractedText: r.text,
+        }));
+        mergedAttachments = [...mergedAttachments, ...chunkAttachments];
+      }
 
       const userMsg: EngineMessage = {
         id: crypto.randomUUID(),
@@ -221,46 +276,170 @@ export class ConversationOrchestrator {
         createdAt: Date.now(),
       };
 
-      const { provider, modelId } = this.modelManager.resolveProviderAndModel({
+      const { decision, orderedTargets } = this.modelManager.planGatewayRoute({
+        message: cleanMessage,
+        mode: request.mode,
+        requestedIntent: request.taskIntent,
+        attachmentContexts: mergedAttachments,
+        webSources: request.webSources,
         requestedProviderId: request.providerId,
         requestedModelId: request.modelId,
+        routingPreference: request.routingPreference,
+        privacyBoundary: request.privacyBoundary,
       });
 
-      const promptMessages = this.promptManager.buildMessages({
-        history: contextWindow,
+      if (orderedTargets.length === 0) {
+        // Fallback to strict resolver only when no explicit privacy restriction blocked all providers
+        if (request.privacyBoundary && request.privacyBoundary !== 'external_api') {
+          throw new DroeEngineError({
+            code: 'MODEL_NOT_CONFIGURED',
+            messageAr: `لا يوجد مزود نشط يحقق مستوى الخصوصية المطلوب (${request.privacyBoundary}).`,
+            messageEn: `No configured provider satisfies the requested privacy boundary (${request.privacyBoundary}).`,
+            retryable: false,
+          });
+        }
+        const resolved = this.modelManager.resolveProviderAndModel({
+          requestedProviderId: request.providerId,
+          requestedModelId: request.modelId,
+        });
+        orderedTargets.push({
+          provider: resolved.provider,
+          modelId: resolved.modelId,
+          spec: {
+            id: resolved.modelId,
+            name: resolved.modelId,
+            providerId: resolved.provider.id,
+            providerType: resolved.provider.providerType,
+            family: resolved.provider.id,
+            contextWindow: 32_768,
+            capabilities: ['streaming'],
+            costTier: 'low',
+            latencyTier: 'balanced',
+            privacyTier: 'external_api',
+            healthStatus: 'healthy',
+          },
+        });
+      }
+
+      // Compute dynamic 5-tier context budget and compress overflow into SessionDigest
+      const existingDigestBlock = this.sessionDigests.buildDigestPromptBlock(scopedSessionKey);
+      const preliminaryPacket = this.contextBudgeter.buildPacket({
+        intent: decision.intent,
         userMessage: cleanMessage,
-        customSystemPrompt: request.systemPrompt,
+        systemPromptChars: 1_200,
         projectContext: request.projectContext,
         memoryContext: request.memoryContext,
-        attachmentContexts: request.attachmentContexts,
+        attachmentContexts: mergedAttachments,
         webSources: request.webSources,
+        history: effectiveHistory,
+        sessionDigestText: existingDigestBlock,
+      });
+
+      let digestPromptBlock = preliminaryPacket.sessionDigestText;
+      if (preliminaryPacket.overflowHistory.length > 0) {
+        this.sessionDigests.updateDigest(
+          scopedSessionKey,
+          preliminaryPacket.overflowHistory
+        );
+        digestPromptBlock = this.sessionDigests.buildDigestPromptBlock(scopedSessionKey);
+      }
+
+      const promptMessages = this.promptManager.buildMessages({
+        history: preliminaryPacket.history,
+        userMessage: cleanMessage,
+        mode: request.mode,
+        customSystemPrompt: request.systemPrompt,
+        projectContext: preliminaryPacket.projectContext,
+        memoryContext: preliminaryPacket.memoryContext,
+        attachmentContexts: preliminaryPacket.attachmentContexts,
+        webSources: preliminaryPacket.webSources,
+        sessionDigest: digestPromptBlock,
       });
 
       session.messages.push(userMsg);
       this.trimSessionMessages(session);
       session.updatedAt = Date.now();
 
-      const stream = provider.generateStream({
-        requestId,
-        modelId,
-        messages: promptMessages,
-        temperature: request.temperature,
-        maxTokens: request.maxTokens,
-        signal: controller.signal,
-      });
+      let finalResult: { requestId: string; fullText: string } | null = null;
+      let lastError: unknown = null;
+      let fallbackAttempts = 0;
 
-      const result = await this.streamHandler.consume(
-        stream,
-        controller.signal,
-        callbacks
-      );
+      for (let i = 0; i < orderedTargets.length; i += 1) {
+        const target = orderedTargets[i];
+        let emittedAnyDelta = false;
+        const routeMeta = {
+          ...decision,
+          selectedProviderId: target.provider.id,
+          selectedModelId: target.modelId,
+          usedFallback: i > 0,
+          fallbackAttempts,
+        };
 
-      if (result.fullText.trim()) {
+        callbacks.onRouteMeta?.(routeMeta);
+
+        try {
+          const stream = target.provider.generateStream({
+            requestId,
+            modelId: target.modelId,
+            messages: promptMessages,
+            temperature: request.temperature,
+            maxTokens: request.maxTokens,
+            signal: controller.signal,
+          });
+
+          const result = await this.streamHandler.consume(
+            stream,
+            controller.signal,
+            {
+              onStart: callbacks.onStart,
+              onDelta: (delta) => {
+                emittedAnyDelta = true;
+                callbacks.onDelta?.(delta);
+              },
+              onDone: callbacks.onDone,
+            }
+          );
+
+          this.modelManager.router.recordSuccess(target.provider.id);
+          this.modelManager.router.recordRouteOutcome(routeMeta);
+          finalResult = { requestId, fullText: result.fullText };
+          break;
+        } catch (attemptError) {
+          lastError = attemptError;
+          const payload = this.errorHandler.handle(attemptError);
+          const canFallback =
+            !emittedAnyDelta &&
+            !controller.signal.aborted &&
+            (payload.code === 'RATE_LIMITED' ||
+              payload.code === 'PROVIDER_UNAVAILABLE' ||
+              payload.code === 'TIMEOUT');
+
+          if (canFallback) {
+            this.modelManager.router.recordRetryableFailure(target.provider.id);
+            fallbackAttempts += 1;
+            if (i + 1 < orderedTargets.length) {
+              continue;
+            }
+          }
+          throw attemptError;
+        }
+      }
+
+      if (!finalResult) {
+        throw lastError ?? new DroeEngineError({
+          code: 'MODEL_NOT_CONFIGURED',
+          messageAr: 'لم يتم العثور على مزود متاح لتنفيذ الطلب.',
+          messageEn: 'No available provider could execute the request.',
+          retryable: false,
+        });
+      }
+
+      if (finalResult.fullText.trim()) {
         const assistantMsg: EngineMessage = {
           id: crypto.randomUUID(),
           role: 'assistant',
-          content: result.fullText,
-          language: this.promptManager.detectLanguage(result.fullText),
+          content: finalResult.fullText,
+          language: this.promptManager.detectLanguage(finalResult.fullText),
           createdAt: Date.now(),
         };
         session.messages.push(assistantMsg);
@@ -268,10 +447,7 @@ export class ConversationOrchestrator {
         session.updatedAt = Date.now();
       }
 
-      return {
-        requestId,
-        fullText: result.fullText,
-      };
+      return finalResult;
     } catch (error) {
       const payload = this.errorHandler.handle(error);
       callbacks.onError?.(payload);

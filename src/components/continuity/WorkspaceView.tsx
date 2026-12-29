@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { ContinuityActionResult } from '../../hooks/useContinuity';
 import type {
@@ -99,6 +99,7 @@ interface WorkspaceViewProps {
     projectId: string,
     proposalId: string
   ) => ContinuityActionResult;
+  initialCreateOpen?: boolean;
 }
 
 const STATUS_LABELS: Record<ProjectStatus, string> = {
@@ -148,10 +149,17 @@ export function WorkspaceView({
   onStageProposal,
   onApproveProposal,
   onRejectProposal,
+  initialCreateOpen = false,
 }: WorkspaceViewProps) {
   const [filterMode, setFilterMode] = useState<'active' | 'archived'>('active');
-  const [isCreating, setIsCreating] = useState(false);
+  const [isCreating, setIsCreating] = useState(initialCreateOpen);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialCreateOpen) {
+      setIsCreating(true);
+    }
+  }, [initialCreateOpen]);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');

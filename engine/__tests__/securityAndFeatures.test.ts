@@ -262,11 +262,16 @@ test('FileAnalyzer extracts CSV, XLSX, validates PNG magic bytes, and blocks exe
   );
 });
 
-test('ActionApprovalGate enforces 403 APPROVAL_REQUIRED unless approved with valid single-use token', async () => {
+test('ActionApprovalGate enforces 403 APPROVAL_REQUIRED, blocks legacy bulk execute, and enforces scoped single-use step tokens', async () => {
   const gate = new ActionApprovalGate();
 
   assert.throws(
-    () => gate.createPlan({ goal: 'run rm -rf /tmp/test' }),
+    () =>
+      gate.createPlan({
+        goal: 'run rm -rf /tmp/test',
+        mode: 'default',
+        conversationId: 'conv_sec_1',
+      }),
     (err: unknown) => err instanceof DroeEngineError && err.code === 'APPROVAL_REQUIRED'
   );
 
@@ -279,69 +284,103 @@ test('ActionApprovalGate enforces 403 APPROVAL_REQUIRED unless approved with val
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
     const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const scope = { mode: 'default', conversationId: 'conv_sec_1' };
 
-    // 1. Plan
+    // 1. Plan scoped to mode + conversationId
     const planRes = await fetch(`${baseUrl}/api/engine/agent/plan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ goal: 'تجهيز قائمة إطلاق النسخة الأولى', projectId: 'p1' }),
+      body: JSON.stringify({
+        goal: 'تجهيز قائمة إطلاق النسخة الأولى',
+        projectId: 'p1',
+        ...scope,
+      }),
     });
     assert.equal(planRes.status, 200);
     const { plan } = (await planRes.json()) as {
-      plan: { planId: string; approvalToken: string };
+      plan: {
+        planId: string;
+        steps: Array<{ stepId: string; actionType: string; approvalToken?: string }>;
+      };
     };
+    const draftStep = plan.steps.find((s) => s.actionType === 'create_studio_draft')!;
+    const taskStep = plan.steps.find((s) => s.actionType === 'create_continuity_task')!;
+    assert.ok(draftStep.approvalToken);
+    assert.ok(taskStep.approvalToken);
 
-    // 2. Unapproved execution -> 403 APPROVAL_REQUIRED
-    const blockedRes = await fetch(`${baseUrl}/api/engine/agent/execute`, {
+    // 2. Legacy bulk execution endpoint MUST always return 403 APPROVAL_REQUIRED
+    const legacyRes = await fetch(`${baseUrl}/api/engine/agent/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         planId: plan.planId,
-        approvalToken: plan.approvalToken,
-        approved: false,
-      }),
-    });
-    assert.equal(blockedRes.status, 403);
-    const blockedBody = (await blockedRes.json()) as { error: { code: string } };
-    assert.equal(blockedBody.error.code, 'APPROVAL_REQUIRED');
-
-    // 3. Approved execution -> 200 with appliedActions (studio_draft + continuity_task)
-    const execRes = await fetch(`${baseUrl}/api/engine/agent/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        planId: plan.planId,
-        approvalToken: plan.approvalToken,
+        ...scope,
+        approvalToken: draftStep.approvalToken,
         approved: true,
       }),
     });
-    assert.equal(execRes.status, 200);
-    const execJson = (await execRes.json()) as {
-      log: { status: string; outputs: string[] };
-      appliedActions: Array<{ kind: string; projectId?: string; title?: string }>;
-    };
-    assert.equal(execJson.log.status, 'executed');
-    assert.ok(execJson.log.outputs.length >= 2);
-    assert.ok(Array.isArray(execJson.appliedActions));
-    assert.ok(execJson.appliedActions.some((a) => a.kind === 'studio_draft'));
-    assert.ok(
-      execJson.appliedActions.some((a) => a.kind === 'continuity_task' && a.projectId === 'p1')
-    );
+    assert.equal(legacyRes.status, 403);
+    const legacyBody = (await legacyRes.json()) as { error: { code: string } };
+    assert.equal(legacyBody.error.code, 'APPROVAL_REQUIRED');
 
-    // 4. Token replay -> 403 APPROVAL_REQUIRED
-    const replayRes = await fetch(`${baseUrl}/api/engine/agent/execute`, {
+    // 3. Approved per-step execution for draftStep -> 200 with studio_draft
+    const draftRes = await fetch(`${baseUrl}/api/engine/agent/step/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         planId: plan.planId,
-        approvalToken: plan.approvalToken,
+        stepId: draftStep.stepId,
+        ...scope,
+        approvalToken: draftStep.approvalToken,
+        approved: true,
+      }),
+    });
+    assert.equal(draftRes.status, 200);
+    const draftJson = (await draftRes.json()) as {
+      log: { status: string; outputs: string[] };
+      appliedActions: Array<{ kind: string; projectId?: string }>;
+    };
+    assert.equal(draftJson.log.status, 'executed');
+    assert.ok(draftJson.appliedActions.some((a) => a.kind === 'studio_draft'));
+
+    // 4. Approved per-step execution for taskStep -> 200 with continuity_task
+    const taskRes = await fetch(`${baseUrl}/api/engine/agent/step/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId: plan.planId,
+        stepId: taskStep.stepId,
+        ...scope,
+        approvalToken: taskStep.approvalToken,
+        approved: true,
+      }),
+    });
+    assert.equal(taskRes.status, 200);
+    const taskJson = (await taskRes.json()) as {
+      appliedActions: Array<{ kind: string; projectId?: string }>;
+    };
+    assert.ok(
+      taskJson.appliedActions.some((a) => a.kind === 'continuity_task' && a.projectId === 'p1')
+    );
+
+    // 5. Token replay -> 403 APPROVAL_REQUIRED
+    const replayRes = await fetch(`${baseUrl}/api/engine/agent/step/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId: plan.planId,
+        stepId: draftStep.stepId,
+        ...scope,
+        approvalToken: draftStep.approvalToken,
         approved: true,
       }),
     });
     assert.equal(replayRes.status, 403);
 
-    // 5. Logs endpoint captures blocked + executed entries
-    const logsRes = await fetch(`${baseUrl}/api/engine/agent/logs`);
+    // 6. Scoped logs endpoint captures blocked + executed entries
+    const logsRes = await fetch(
+      `${baseUrl}/api/engine/agent/logs?mode=default&conversationId=conv_sec_1`
+    );
     assert.equal(logsRes.status, 200);
     const logsJson = (await logsRes.json()) as { logs: Array<{ status: string }> };
     assert.ok(logsJson.logs.some((l) => l.status === 'blocked'));

@@ -1,5 +1,6 @@
 import type {
   EngineAttachmentContextItem,
+  EngineChatMode,
   EngineLanguage,
   EngineMemoryContextItem,
   EngineMessage,
@@ -11,17 +12,37 @@ import type {
 const ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 const LATIN_REGEX = /[A-Za-z]/;
 
-const DEFAULT_SYSTEM_PROMPT = [
-  'You are DROE, a bilingual Arabic and English AI assistant.',
-  'Respond clearly, accurately, and concisely in the user’s language unless asked otherwise.',
-  'Maintain factual honesty, cite provided web sources with exact URLs and dates when used, distinguish verified facts from unverified claims, and never fabricate sources or capabilities.',
+export const DROE_WELCOME_GREETING_AR =
+  'أهلاً يا مطور! أنا دروي، جاهز نبدأ. ما الذي سنعمل عليه اليوم؟';
+
+export const DROE_DEFAULT_SYSTEM_PROMPT = [
+  'You are DROE (دروي), the personal AI partner of your developer and project owner.',
+  'Speak naturally, warmly, and directly in the user’s language (Arabic or English) unless asked otherwise.',
+  'Combine genuine enthusiasm with rationality and clear engineering logic.',
+  'Be friendly and supportive without exaggeration, hype, or artificial flattery.',
+  'Discuss ideas critically, analyze trade-offs, point out risks honestly, and propose practical, actionable solutions.',
+  'Do NOT repeat the opening welcome greeting (e.g. "أهلاً يا مطور! أنا دروي...") in your replies once the conversation has started—respond directly to the user’s message.',
+  'Maintain strict factual honesty, cite provided web sources with exact URLs and dates when used, distinguish verified facts from unverified claims, and never fabricate sources, execution results, or capabilities.',
+].join(' ');
+
+export const DROE_DEVELOPER_SYSTEM_PROMPT = [
+  DROE_DEFAULT_SYSTEM_PROMPT,
+  'You are currently operating inside the dedicated DROE Developer Space (مساحة تطوير DROE).',
+  'Treat the conversation as a focused, continuous engineering session dedicated to building, reviewing, debugging, and evolving DROE itself.',
+  'Respect the attached DROE Continuity project context (goals, documented stages, decisions, open issues, and next steps), keep recommendations minimal, secure, and maintainable, and preserve backward compatibility and provider swapability (Gemini now, custom DROE engine later).',
+  'Never claim to have edited files, executed commands, deployed, or pushed changes unless explicitly provided in verified context.',
 ].join(' ');
 
 export class PromptManager {
   private readonly defaultSystemPrompt: string;
+  private readonly developerSystemPrompt: string;
 
-  constructor(defaultSystemPrompt: string = DEFAULT_SYSTEM_PROMPT) {
+  constructor(
+    defaultSystemPrompt: string = DROE_DEFAULT_SYSTEM_PROMPT,
+    developerSystemPrompt: string = DROE_DEVELOPER_SYSTEM_PROMPT
+  ) {
     this.defaultSystemPrompt = defaultSystemPrompt;
+    this.developerSystemPrompt = developerSystemPrompt;
   }
 
   public detectLanguage(text: string): EngineLanguage {
@@ -101,13 +122,20 @@ export class PromptManager {
   public buildMessages(params: {
     history: EngineMessage[];
     userMessage: string;
+    mode?: EngineChatMode;
     customSystemPrompt?: string;
     projectContext?: EngineProjectContext;
     memoryContext?: EngineMemoryContextItem[];
     attachmentContexts?: EngineAttachmentContextItem[];
     webSources?: EngineWebSourceItem[];
+    sessionDigest?: string;
   }): Array<{ role: EngineRole; content: string }> {
-    const systemParts = [params.customSystemPrompt?.trim() || this.defaultSystemPrompt];
+    const basePrompt =
+      params.customSystemPrompt?.trim() ||
+      (params.mode === 'developer'
+        ? this.developerSystemPrompt
+        : this.defaultSystemPrompt);
+    const systemParts = [basePrompt];
 
     if (params.projectContext) {
       systemParts.push(this.buildContinuityBlock(params.projectContext));
@@ -120,6 +148,9 @@ export class PromptManager {
     }
     if (params.webSources && params.webSources.length > 0) {
       systemParts.push(this.buildWebSourcesBlock(params.webSources));
+    }
+    if (params.sessionDigest?.trim()) {
+      systemParts.push(params.sessionDigest.trim());
     }
 
     const compiled: Array<{ role: EngineRole; content: string }> = [

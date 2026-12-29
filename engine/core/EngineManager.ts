@@ -1,11 +1,23 @@
 import os from 'node:os';
 import type {
+  AssetKind,
+  AssetScope,
+  EngineChatMode,
   EngineChatRequest,
   HardwareProfile,
   ModelDescriptor,
   ModelProvider,
   StreamCallbacks,
 } from '../types.ts';
+import {
+  InMemoryAssetStore,
+  LocalDiskAssetStore,
+  type AssetListFilter,
+  type AssetStorePort,
+} from '../context/AssetStorePort.ts';
+import { ChunkIndexer } from '../context/ChunkIndexer.ts';
+import { ContextBudgeter } from '../context/ContextBudgeter.ts';
+import { SessionDigestStore } from '../context/SessionDigest.ts';
 import { ContextManager } from './ContextManager.ts';
 import { ConversationOrchestrator } from './ConversationOrchestrator.ts';
 import { ErrorHandler } from './ErrorHandler.ts';
@@ -20,6 +32,10 @@ import { UnconfiguredProvider } from '../providers/UnconfiguredProvider.ts';
 export class EngineManager {
   public readonly modelManager: ModelManager;
   public readonly contextManager: ContextManager;
+  public readonly contextBudgeter: ContextBudgeter;
+  public readonly sessionDigests: SessionDigestStore;
+  public readonly assetStore: AssetStorePort;
+  public readonly chunkIndexer: ChunkIndexer;
   public readonly promptManager: PromptManager;
   public readonly streamHandler: ResponseStreamHandler;
   public readonly errorHandler: ErrorHandler;
@@ -32,12 +48,26 @@ export class EngineManager {
     requestTimeoutMs?: number;
     maxSessions?: number;
     maxMessagesPerSession?: number;
+    dataDir?: string;
+    assetStore?: AssetStorePort;
+    chunkIndexer?: ChunkIndexer;
+    contextBudgeter?: ContextBudgeter;
+    sessionDigests?: SessionDigestStore;
   } = {}) {
     this.modelManager = new ModelManager({
       defaultProviderId: options.defaultProviderId,
       defaultModelId: options.defaultModelId,
     });
     this.contextManager = new ContextManager();
+    this.contextBudgeter = options.contextBudgeter ?? new ContextBudgeter();
+    this.sessionDigests =
+      options.sessionDigests ?? new SessionDigestStore({ dataDir: options.dataDir });
+    this.assetStore =
+      options.assetStore ??
+      (options.dataDir
+        ? new LocalDiskAssetStore(options.dataDir)
+        : new InMemoryAssetStore());
+    this.chunkIndexer = options.chunkIndexer ?? new ChunkIndexer(this.assetStore);
     this.promptManager = new PromptManager();
     this.streamHandler = new ResponseStreamHandler();
     this.errorHandler = new ErrorHandler();
@@ -56,6 +86,9 @@ export class EngineManager {
     this.orchestrator = new ConversationOrchestrator({
       modelManager: this.modelManager,
       contextManager: this.contextManager,
+      contextBudgeter: this.contextBudgeter,
+      sessionDigests: this.sessionDigests,
+      chunkIndexer: this.chunkIndexer,
       promptManager: this.promptManager,
       streamHandler: this.streamHandler,
       errorHandler: this.errorHandler,
@@ -171,5 +204,96 @@ export class EngineManager {
 
   public getRuntimeOverrides() {
     return this.modelManager.getRuntimeOverrides();
+  }
+
+  public getGatewayCapabilities() {
+    return {
+      gatewayVersion: 'v1',
+      supportedIntents: [
+        'chat',
+        'reasoning',
+        'coding',
+        'research',
+        'multimodal',
+        'studio',
+        'agent',
+      ],
+      routingPreferences: [
+        'local-first',
+        'free-first',
+        'quality-first',
+        'latency-first',
+      ],
+      privacyTiers: ['local', 'self_hosted', 'external_api'],
+      modelSpecs: this.modelManager.listModelSpecs(),
+      telemetry: this.modelManager.getGatewayTelemetry(),
+    };
+  }
+
+  public previewGatewayRoute(params: Parameters<typeof this.modelManager.planGatewayRoute>[0]) {
+    return this.modelManager.planGatewayRoute(params).decision;
+  }
+
+  public indexLibraryAsset(input: {
+    id?: string;
+    filename: string;
+    fileType: string;
+    mimeType: string;
+    sizeBytes: number;
+    kind?: AssetKind;
+    scope: AssetScope;
+    fullText: string;
+    warnings?: string[];
+  }) {
+    return this.chunkIndexer.indexAsset(input);
+  }
+
+  public listLibraryAssets(scope: AssetScope, filter?: AssetListFilter) {
+    return this.assetStore.listAssets(scope, filter);
+  }
+
+  public getLibraryAsset(assetId: string, scope: AssetScope) {
+    return this.assetStore.getAsset(assetId, scope);
+  }
+
+  public deleteLibraryAsset(assetId: string, scope: AssetScope) {
+    return this.chunkIndexer.removeAsset(assetId, scope);
+  }
+
+  public searchLibraryChunks(
+    query: string,
+    options: { scope: AssetScope; assetIds?: string[]; limit?: number }
+  ) {
+    return this.chunkIndexer.search(query, options);
+  }
+
+  public getSessionDigest(params: {
+    conversationId: string;
+    userId?: string;
+    projectId?: string;
+    mode?: EngineChatMode;
+  }) {
+    const key = this.orchestrator.buildScopedSessionKey(
+      params.conversationId,
+      params.userId,
+      params.projectId,
+      params.mode
+    );
+    return this.sessionDigests.getDigest(key);
+  }
+
+  public deleteSessionDigest(params: {
+    conversationId: string;
+    userId?: string;
+    projectId?: string;
+    mode?: EngineChatMode;
+  }) {
+    const key = this.orchestrator.buildScopedSessionKey(
+      params.conversationId,
+      params.userId,
+      params.projectId,
+      params.mode
+    );
+    return this.sessionDigests.deleteDigest(key);
   }
 }

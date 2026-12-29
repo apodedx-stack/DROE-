@@ -5,8 +5,13 @@ import { UI_COPY } from '../constants/copy';
 import { LocalFirstSyncAdapter } from '../core/cloud/CloudSyncPort';
 import type {
   AgentAppliedActionPayload,
+  AgentAuditDecisionPayload,
   AgentExecutionLogPayload,
   AgentPlanPayload,
+  AgentPlanStepPayload,
+  AgentRiskLevelPayload,
+  AgentScopePayload,
+  AgentStepStatusPayload,
   CloudSyncStatusPayload,
   EngineHealthPayload,
   MediaAssetKindPayload,
@@ -78,19 +83,48 @@ interface SettingsSheetProps {
   onApproveMemory: (id: string) => MemoryActionResult;
   onRejectMemory: (id: string) => void;
   // Task Agent & Creator Studio props
+  agentScope: AgentScopePayload;
   onPlanAgentTask: (
     goal: string,
     projectId?: string
   ) => Promise<{ plan: AgentPlanPayload }>;
-  onExecuteAgentPlan: (
-    planId: string,
-    approvalToken: string,
-    approved: boolean
-  ) => Promise<{
+  onExecuteAgentStep: (input: {
+    planId: string;
+    stepId: string;
+    approvalToken?: string;
+    approved?: boolean;
+    extraConfirmed?: boolean;
+  }) => Promise<{
     plan: AgentPlanPayload;
+    step: AgentPlanStepPayload;
     log: AgentExecutionLogPayload;
     appliedActions: AgentAppliedActionPayload[];
   }>;
+  onRejectAgentStep: (
+    planId: string,
+    stepId: string,
+    reason?: string
+  ) => Promise<{
+    plan: AgentPlanPayload;
+    step: AgentPlanStepPayload;
+    log: AgentExecutionLogPayload;
+  }>;
+  onReissueAgentStepToken: (
+    planId: string,
+    stepId: string
+  ) => Promise<{
+    plan: AgentPlanPayload;
+    step: AgentPlanStepPayload;
+    log: AgentExecutionLogPayload;
+  }>;
+  onCancelAgentPlan: (
+    planId: string,
+    reason?: string
+  ) => Promise<{
+    plan: AgentPlanPayload;
+    log: AgentExecutionLogPayload;
+  }>;
+  onFetchAgentPlans: () => Promise<{ plans: AgentPlanPayload[] }>;
   onFetchAgentLogs: () => Promise<{ logs: AgentExecutionLogPayload[] }>;
   studioItems: CreatorStudioItem[];
   onAddStudioItem: (input: {
@@ -139,9 +173,67 @@ const STUDIO_FORMAT_LABEL: Record<StudioContentFormat, string> = {
 };
 
 const AGENT_STATUS_LABEL: Record<AgentExecutionLogPayload['status'], string> = {
-  blocked: 'مرفوض أمنياً',
+  blocked: 'موقوف أمنياً',
   executed: 'منفّذ',
   failed: 'فشل',
+  reissued: 'إعادة إصدار رمز',
+};
+
+const AGENT_RISK_META: Record<
+  AgentRiskLevelPayload,
+  { label: string; className: string }
+> = {
+  safe: {
+    label: 'آمن — تنفيذ مباشر',
+    className:
+      'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-200',
+  },
+  requires_approval: {
+    label: 'يتطلب موافقة',
+    className:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-200',
+  },
+  sensitive: {
+    label: 'حساس — تأكيد إضافي',
+    className:
+      'border-orange-200 bg-orange-50 text-orange-800 dark:border-orange-400/30 dark:bg-orange-500/10 dark:text-orange-200',
+  },
+  prohibited: {
+    label: 'ممنوع قطعياً',
+    className:
+      'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200',
+  },
+};
+
+const AGENT_STEP_STATUS_LABEL: Record<AgentStepStatusPayload, string> = {
+  pending: 'جاهز للتنفيذ',
+  awaiting_approval: 'بانتظار موافقتك',
+  approved: 'معتمد',
+  rejected: 'مرفوض',
+  executed: 'تم التنفيذ',
+  cancelled: 'ملغى',
+  blocked: 'محظور / موقوف',
+  failed: 'فشل',
+};
+
+const AGENT_DECISION_LABEL: Record<AgentAuditDecisionPayload, string> = {
+  auto_executed: 'تنفيذ آمن تلقائي',
+  approved: 'موافقة المستخدم',
+  rejected: 'رفض المستخدم',
+  cancelled: 'إلغاء الخطة',
+  blocked: 'حظر / منع أمني',
+  expired: 'انتهاء الصلاحية',
+  prohibited: 'عملية ممنوعة',
+  not_implemented: 'واجهة Android غير مربوطة',
+  token_reissued: 'إعادة إصدار رمز موافقة',
+};
+
+const AGENT_PLAN_STATUS_LABEL: Record<AgentPlanPayload['status'], string> = {
+  awaiting_approval: 'بانتظار الموافقة',
+  in_progress: 'قيد التنفيذ خطوة بخطوة',
+  executed: 'مكتملة',
+  cancelled: 'ملغاة',
+  failed: 'فشلت',
 };
 
 const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
@@ -271,8 +363,13 @@ export function SettingsSheet({
   onDeleteMemory,
   onApproveMemory,
   onRejectMemory,
+  agentScope,
   onPlanAgentTask,
-  onExecuteAgentPlan,
+  onExecuteAgentStep,
+  onRejectAgentStep,
+  onReissueAgentStepToken,
+  onCancelAgentPlan,
+  onFetchAgentPlans,
   onFetchAgentLogs,
   studioItems,
   onAddStudioItem,
@@ -303,7 +400,8 @@ export function SettingsSheet({
   const [agentGoal, setAgentGoal] = useState('');
   const [agentProjectId, setAgentProjectId] = useState('');
   const [activePlan, setActivePlan] = useState<AgentPlanPayload | null>(null);
-  const [agentConsentChecked, setAgentConsentChecked] = useState(false);
+  const [stepTokens, setStepTokens] = useState<Record<string, string>>({});
+  const [extraConfirmedSteps, setExtraConfirmedSteps] = useState<Record<string, boolean>>({});
   const [agentStatusMsg, setAgentStatusMsg] = useState<string | null>(null);
   const [agentLogs, setAgentLogs] = useState<AgentExecutionLogPayload[]>([]);
   const [isAgentBusy, setIsAgentBusy] = useState(false);
@@ -361,6 +459,15 @@ export function SettingsSheet({
     return () => cancelAnimationFrame(raf);
   }, [isOpen, activeTab, focusSection]);
 
+  // Clear in-memory tokens and reload scoped plans/logs whenever scope changes
+  useEffect(() => {
+    setActivePlan(null);
+    setStepTokens({});
+    setExtraConfirmedSteps({});
+    setAgentLogs([]);
+    setAgentStatusMsg(null);
+  }, [agentScope.mode, agentScope.conversationId]);
+
   useEffect(() => {
     if (!isOpen) return;
     if (activeTab === 'general') {
@@ -375,8 +482,22 @@ export function SettingsSheet({
       void onFetchAgentLogs()
         .then((res) => setAgentLogs(res.logs))
         .catch(() => {});
+      void onFetchAgentPlans()
+        .then((res) => {
+          setActivePlan((current) => current ?? res.plans[0] ?? null);
+        })
+        .catch(() => {});
     }
-  }, [isOpen, activeTab, onFetchAgentLogs, onFetchMediaStatus, onFetchSyncStatus]);
+  }, [
+    isOpen,
+    activeTab,
+    agentScope.mode,
+    agentScope.conversationId,
+    onFetchAgentLogs,
+    onFetchAgentPlans,
+    onFetchMediaStatus,
+    onFetchSyncStatus,
+  ]);
 
   if (!isOpen) {
     return null;
@@ -412,47 +533,169 @@ export function SettingsSheet({
     e.preventDefault();
     if (!agentGoal.trim()) return;
     setAgentStatusMsg(null);
-    setAgentConsentChecked(false);
+    setStepTokens({});
+    setExtraConfirmedSteps({});
     setIsAgentBusy(true);
     try {
       const res = await onPlanAgentTask(
         agentGoal.trim(),
         agentProjectId || undefined
       );
+      const tokensMap: Record<string, string> = {};
+      for (const step of res.plan.steps) {
+        if (step.approvalToken) {
+          tokensMap[step.stepId] = step.approvalToken;
+        }
+      }
+      setStepTokens(tokensMap);
       setActivePlan(res.plan);
-      setAgentStatusMsg('تم إنشاء الخطة. تتطلب موافقة صريحة قبل التنفيذ.');
-    } catch (error) {
       setAgentStatusMsg(
-        error instanceof Error ? error.message : 'تعذر إنشاء خطة الوكيل.'
+        'تم إنشاء الخطة وتصنيف مخاطر كل خطوة. موافقة خطوة واحدة لا تعني الموافقة على غيرها.'
       );
+      void onFetchAgentLogs()
+        .then((r) => setAgentLogs(r.logs))
+        .catch(() => {});
+    } catch (error) {
+      const msg =
+        (error as { messageAr?: string })?.messageAr ||
+        (error instanceof Error ? error.message : 'تعذر إنشاء خطة الوكيل.');
+      setAgentStatusMsg(msg);
+      void onFetchAgentLogs()
+        .then((r) => setAgentLogs(r.logs))
+        .catch(() => {});
     } finally {
       setIsAgentBusy(false);
     }
   };
 
-  const handleExecuteAgentPlan = async (overrideApproved?: boolean) => {
+  const handleRunAgentStep = async (step: AgentPlanStepPayload) => {
     if (!activePlan) return;
-    const approved = overrideApproved ?? agentConsentChecked;
     setAgentStatusMsg(null);
     setIsAgentBusy(true);
     try {
-      const res = await onExecuteAgentPlan(
-        activePlan.planId,
-        activePlan.approvalToken,
-        approved
-      );
+      const isSafe = step.riskLevel === 'safe';
+      const token = stepTokens[step.stepId];
+      const res = await onExecuteAgentStep({
+        planId: activePlan.planId,
+        stepId: step.stepId,
+        approvalToken: isSafe ? undefined : token,
+        approved: isSafe ? undefined : true,
+        extraConfirmed:
+          step.riskLevel === 'sensitive'
+            ? extraConfirmedSteps[step.stepId] === true
+            : undefined,
+      });
       setActivePlan(res.plan);
+      setStepTokens((prev) => {
+        const next = { ...prev };
+        delete next[step.stepId];
+        return next;
+      });
+      setExtraConfirmedSteps((prev) => {
+        const next = { ...prev };
+        delete next[step.stepId];
+        return next;
+      });
       setAgentStatusMsg(res.log.message);
       const refreshed = await onFetchAgentLogs();
       setAgentLogs(refreshed.logs);
     } catch (error) {
       const msg =
         (error as { messageAr?: string })?.messageAr ||
-        (error instanceof Error ? error.message : 'تم رفض التنفيذ.');
+        (error instanceof Error ? error.message : 'تم رفض تنفيذ الخطوة.');
       setAgentStatusMsg(msg);
       void onFetchAgentLogs()
         .then((r) => setAgentLogs(r.logs))
         .catch(() => {});
+    } finally {
+      setIsAgentBusy(false);
+    }
+  };
+
+  const handleRejectSingleStep = async (step: AgentPlanStepPayload) => {
+    if (!activePlan) return;
+    setAgentStatusMsg(null);
+    setIsAgentBusy(true);
+    try {
+      const res = await onRejectAgentStep(activePlan.planId, step.stepId);
+      setActivePlan(res.plan);
+      setStepTokens((prev) => {
+        const next = { ...prev };
+        delete next[step.stepId];
+        return next;
+      });
+      setAgentStatusMsg(res.log.message);
+      const refreshed = await onFetchAgentLogs();
+      setAgentLogs(refreshed.logs);
+    } catch (error) {
+      const msg =
+        (error as { messageAr?: string })?.messageAr ||
+        (error instanceof Error ? error.message : 'تعذر رفض الخطوة.');
+      setAgentStatusMsg(msg);
+    } finally {
+      setIsAgentBusy(false);
+    }
+  };
+
+  const handleReissueStepToken = async (step: AgentPlanStepPayload) => {
+    if (!activePlan) return;
+    setAgentStatusMsg(null);
+    setIsAgentBusy(true);
+    try {
+      const res = await onReissueAgentStepToken(activePlan.planId, step.stepId);
+      setActivePlan(res.plan);
+      if (res.step.approvalToken) {
+        const nextToken = res.step.approvalToken;
+        setStepTokens((prev) => ({
+          ...prev,
+          [step.stepId]: nextToken,
+        }));
+      }
+      // Require fresh explicit confirmation for sensitive steps after token reissue
+      setExtraConfirmedSteps((prev) => {
+        const next = { ...prev };
+        delete next[step.stepId];
+        return next;
+      });
+      setAgentStatusMsg(res.log.message);
+      const refreshed = await onFetchAgentLogs();
+      setAgentLogs(refreshed.logs);
+    } catch (error) {
+      const msg =
+        (error as { messageAr?: string })?.messageAr ||
+        (error instanceof Error ? error.message : 'تعذر إعادة إصدار رمز الموافقة.');
+      setAgentStatusMsg(msg);
+      void onFetchAgentPlans()
+        .then((r) => {
+          const updated = r.plans.find((p) => p.planId === activePlan.planId);
+          if (updated) setActivePlan(updated);
+        })
+        .catch(() => {});
+      void onFetchAgentLogs()
+        .then((r) => setAgentLogs(r.logs))
+        .catch(() => {});
+    } finally {
+      setIsAgentBusy(false);
+    }
+  };
+
+  const handleCancelCurrentPlan = async () => {
+    if (!activePlan) return;
+    setAgentStatusMsg(null);
+    setIsAgentBusy(true);
+    try {
+      const res = await onCancelAgentPlan(activePlan.planId);
+      setActivePlan(res.plan);
+      setStepTokens({});
+      setExtraConfirmedSteps({});
+      setAgentStatusMsg(res.log.message);
+      const refreshed = await onFetchAgentLogs();
+      setAgentLogs(refreshed.logs);
+    } catch (error) {
+      const msg =
+        (error as { messageAr?: string })?.messageAr ||
+        (error instanceof Error ? error.message : 'تعذر إلغاء الخطة.');
+      setAgentStatusMsg(msg);
     } finally {
       setIsAgentBusy(false);
     }
@@ -1081,11 +1324,16 @@ export function SettingsSheet({
                 id="droe-settings-agent"
                 className="scroll-mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50/80 p-4 dark:border-white/10 dark:bg-white/[0.03]"
               >
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  وكيل المهام (ببوابة موافقة إجبارية)
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    وكيل المهام (ببوابة موافقة إجبارية)
+                  </h3>
+                  <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-800 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-200">
+                    النطاق المعزول: {agentScope.mode === 'developer' ? 'محادثة المطور' : 'محادثة عادية'}
+                  </span>
+                </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  يُنشئ الوكيل خطة خطوة بخطوة، ولا ينفذ أي خطوة قبل موافقتك الصريحة على الخادم (يُحظر تلقائياً حذف الملفات وأوامر النظام).
+                  الخطط والموافقات وسجل التدقيق معزولة تماماً لكل محادثة ووضع، ولا يُسمح بالتنفيذ الشامل أو استخدام رمز موحد لتجاوز موافقات الخطوات.
                 </p>
 
                 <form onSubmit={handleCreateAgentPlan} className="space-y-2.5">
@@ -1127,74 +1375,184 @@ export function SettingsSheet({
                 )}
 
                 {activePlan && (
-                  <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 text-xs dark:border-white/10 dark:bg-[#0b0f19]">
-                    <p className="font-semibold text-slate-900 dark:text-slate-100">
-                      الخطة ({activePlan.planId}) — الحالة:{' '}
-                      {activePlan.status === 'executed'
-                        ? 'منفذة'
-                        : 'بانتظار الموافقة'}
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 text-xs dark:border-white/10 dark:bg-[#0b0f19]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                        الخطة ({activePlan.planId}) — {AGENT_PLAN_STATUS_LABEL[activePlan.status] ?? activePlan.status}
+                      </p>
+                      {activePlan.status !== 'executed' && activePlan.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          disabled={isAgentBusy}
+                          onClick={() => {
+                            void handleCancelCurrentPlan();
+                          }}
+                          className="min-h-[30px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200"
+                        >
+                          إلغاء الخطة بالكامل
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      موافقة خطوة واحدة مرتبطة بها فقط برمز آمن لمرة واحدة، ولا تُجيز بقية الخطوات تلقائياً.
                     </p>
-                    <ol className="list-decimal space-y-1 pr-5 text-slate-700 dark:text-slate-300">
-                      {activePlan.steps.map((s) => (
-                        <li key={s.stepNumber}>
-                          <span className="font-medium">{s.title}:</span> {s.description}
-                        </li>
-                      ))}
+
+                    <ol className="space-y-2.5">
+                      {activePlan.steps.map((s) => {
+                        const riskMeta = AGENT_RISK_META[s.riskLevel];
+                        const isActionable =
+                          activePlan.status !== 'cancelled' &&
+                          (s.status === 'pending' || s.status === 'awaiting_approval');
+                        const hasStepToken = Boolean(stepTokens[s.stepId]);
+                        const needsExtra = s.riskLevel === 'sensitive';
+                        const extraOk = extraConfirmedSteps[s.stepId] === true;
+
+                        return (
+                          <li
+                            key={s.stepId}
+                            className="space-y-2 rounded-lg border border-slate-200 p-2.5 dark:border-white/10"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {s.stepNumber}. {s.title}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 font-medium ${riskMeta.className}`}
+                                >
+                                  {riskMeta.label}
+                                </span>
+                                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300">
+                                  {AGENT_STEP_STATUS_LABEL[s.status] ?? s.status}
+                                </span>
+                              </div>
+                            </div>
+
+                            <p className="text-slate-700 dark:text-slate-300">{s.description}</p>
+                            <p className="rounded-md bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:bg-white/[0.03] dark:text-slate-300">
+                              <span className="font-medium text-slate-800 dark:text-slate-100">
+                                النتيجة المتوقعة:
+                              </span>{' '}
+                              {s.expectedOutcome}
+                            </p>
+
+                            {s.isDeviceActionStub && (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                واجهة Android مستقبلية فقط — لن يُنفذ أي أمر فعلي على الهاتف حالياً.
+                              </p>
+                            )}
+
+                            {isActionable && s.riskLevel !== 'prohibited' && (
+                              <div className="space-y-2 pt-1">
+                                {s.riskLevel !== 'safe' && !hasStepToken && (
+                                  <div
+                                    role="status"
+                                    className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-200"
+                                  >
+                                    <p>
+                                      فُقد رمز الموافقة المؤقت لهذه الخطوة (مثلاً بعد تحديث الصفحة). لا يمكن تنفيذها تلقائياً؛ اضغط «إعادة طلب الموافقة» لإبطال الرمز السابق وإصدار رمز جديد لمرة واحدة، ثم راجع الخطوة ووافق بنفسك.
+                                    </p>
+                                    <button
+                                      type="button"
+                                      disabled={isAgentBusy}
+                                      onClick={() => {
+                                        void handleReissueStepToken(s);
+                                      }}
+                                      className="min-h-[30px] rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-400/40 dark:bg-[#0b0f19] dark:text-amber-100 dark:hover:bg-amber-500/20"
+                                    >
+                                      إعادة طلب الموافقة
+                                    </button>
+                                  </div>
+                                )}
+
+                                {needsExtra && hasStepToken && (
+                                  <label className="flex items-center gap-2 text-[11px] text-orange-800 dark:text-orange-200">
+                                    <input
+                                      type="checkbox"
+                                      checked={extraOk}
+                                      onChange={(e) =>
+                                        setExtraConfirmedSteps((prev) => ({
+                                          ...prev,
+                                          [s.stepId]: e.target.checked,
+                                        }))
+                                      }
+                                    />
+                                    <span>أؤكد صراحة رغبتي في تنفيذ هذه العملية الحساسة.</span>
+                                  </label>
+                                )}
+
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      isAgentBusy ||
+                                      (s.riskLevel !== 'safe' && !hasStepToken) ||
+                                      (needsExtra && !extraOk)
+                                    }
+                                    onClick={() => {
+                                      void handleRunAgentStep(s);
+                                    }}
+                                    className="min-h-[32px] rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                                  >
+                                    {s.riskLevel === 'safe'
+                                      ? 'تنفيذ مباشر (آمن)'
+                                      : s.riskLevel === 'sensitive'
+                                        ? 'تأكيد إضافي وتنفيذ الخطوة'
+                                        : 'موافقة وتنفيذ الخطوة'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isAgentBusy}
+                                    onClick={() => {
+                                      void handleRejectSingleStep(s);
+                                    }}
+                                    className="min-h-[32px] rounded-lg border border-slate-200 px-3 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:text-slate-300"
+                                  >
+                                    رفض هذه الخطوة
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ol>
 
-                    {activePlan.status !== 'executed' && (
-                      <div className="space-y-2 border-t border-slate-200 pt-2.5 dark:border-white/10">
-                        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
-                          <input
-                            type="checkbox"
-                            checked={agentConsentChecked}
-                            onChange={(e) => setAgentConsentChecked(e.target.checked)}
-                          />
-                          <span>أوافق صراحة على تنفيذ هذه الخطوات الآمنة.</span>
-                        </label>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={isAgentBusy || !agentConsentChecked}
-                            onClick={() => {
-                              void handleExecuteAgentPlan(true);
-                            }}
-                            className="min-h-[34px] rounded-lg bg-indigo-600 px-3 py-1 font-medium text-white disabled:opacity-50"
-                          >
-                            اعتماد وتنفيذ الخطة
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isAgentBusy}
-                            onClick={() => {
-                              void handleExecuteAgentPlan(false);
-                            }}
-                            className="min-h-[34px] rounded-lg border border-slate-200 px-3 py-1 font-medium text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:text-slate-300"
-                          >
-                            تنفيذ بدون اعتماد (لاختبار المنع)
-                          </button>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
 
                 {agentLogs.length > 0 && (
                   <div className="space-y-1.5 text-xs">
                     <p className="font-medium text-slate-700 dark:text-slate-300">
-                      سجل خطوات الوكيل:
+                      سجل تدقيق الوكيل (دون تخزين رموز أو أسرار):
                     </p>
-                    {agentLogs.slice(0, 5).map((log) => (
+                    {agentLogs.slice(0, 8).map((log) => (
                       <div
                         key={log.id}
                         className="rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#0b0f19]"
                       >
-                        <p className="font-medium">
-                          [{AGENT_STATUS_LABEL[log.status] ?? log.status}] {log.goal} — {log.message}
-                          {log.appliedActions && log.appliedActions.length > 0
-                            ? ` (تم تطبيق ${log.appliedActions.length} إجراء فعلي)`
-                            : ''}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            [{AGENT_STATUS_LABEL[log.status] ?? log.status}]
+                          </span>
+                          <span
+                            className={`rounded-md border px-1.5 py-0.5 ${AGENT_RISK_META[log.riskLevel]?.className ?? ''}`}
+                          >
+                            {AGENT_RISK_META[log.riskLevel]?.label ?? log.riskLevel}
+                          </span>
+                          <span className="rounded-md border border-slate-200 px-1.5 py-0.5 text-slate-600 dark:border-white/10 dark:text-slate-300">
+                            القرار: {AGENT_DECISION_LABEL[log.userDecision] ?? log.userDecision}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-medium text-slate-800 dark:text-slate-100">
+                          {log.goal} — {log.message}
                         </p>
+                        {log.expectedOutcome && (
+                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            النتيجة المتوقعة: {log.expectedOutcome}
+                          </p>
+                        )}
                         {log.outputs.length > 0 && (
                           <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                             {log.outputs.map((line, i) => (

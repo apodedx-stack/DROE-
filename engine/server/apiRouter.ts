@@ -13,9 +13,20 @@ import {
 import { searchVerifiedWebSources } from '../search/webSearchService.ts';
 import {
   validateAgentExecuteRequestBody,
+  validateAgentPlanCancelRequestBody,
   validateAgentPlanRequestBody,
+  validateAgentScopeQuery,
+  validateAgentStepExecuteRequestBody,
+  validateAgentStepReissueRequestBody,
+  validateAgentStepRejectRequestBody,
   validateChatStreamRequestBody,
+  validateContextDigestQuery,
   validateFileExtractRequestBody,
+  validateGatewayRoutePreviewBody,
+  validateLibraryAssetIdParam,
+  validateLibraryAssetUploadBody,
+  validateLibraryScopeQuery,
+  validateLibrarySearchBody,
   validateStopRequestBody,
   validateStudioGenerateRequestBody,
   validateWebSearchRequestBody,
@@ -241,6 +252,51 @@ export function createEngineApiRouter(
     }
   );
 
+  // Library upload endpoint shares the bounded 7.5 MB JSON limit for 5 MB base64 files
+  router.post(
+    '/library/assets',
+    enforceRateLimit(chatLimiter),
+    express.json({ limit: '7.5mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const validated = validateLibraryAssetUploadBody(req.body);
+        const extracted = await analyzeUploadedBuffer({
+          filename: validated.filename,
+          mimeType: validated.mimeType,
+          base64Content: validated.base64Content,
+          maxExtractedChars: 200_000,
+        });
+        const indexed = await engineManager.indexLibraryAsset({
+          filename: extracted.filename,
+          fileType: extracted.fileType,
+          mimeType: extracted.mimeType,
+          sizeBytes: extracted.byteLength,
+          kind: validated.kind ?? (extracted.fileType === 'image' ? 'image' : 'file'),
+          scope: validated.scope,
+          fullText: extracted.extractedText,
+          warnings: extracted.warnings,
+        });
+        res.status(201).json({
+          asset: indexed.metadata,
+          truncated: extracted.truncated,
+          warnings: extracted.warnings,
+          untrustedNotice: extracted.untrustedNotice,
+        });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        devTelemetry?.recordError({
+          source: 'files',
+          code: payload.code,
+          messageAr: payload.messageAr,
+          messageEn: payload.messageEn,
+        });
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
   // All remaining routes strictly enforce compact 128kb JSON payload limit
   router.use(express.json({ limit: '128kb' }));
 
@@ -248,12 +304,163 @@ export function createEngineApiRouter(
     res.json(engineManager.getStatus());
   });
 
+  router.get(
+    '/library/assets',
+    enforceRateLimit(readLimiter),
+    async (req: Request, res: Response) => {
+      try {
+        const validated = validateLibraryScopeQuery(req.query);
+        const assets = await engineManager.listLibraryAssets(validated.scope, {
+          kind: validated.kind,
+          query: validated.query,
+          limit: validated.limit,
+        });
+        res.json({ assets });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.get(
+    '/library/assets/:assetId',
+    enforceRateLimit(readLimiter),
+    async (req: Request, res: Response) => {
+      try {
+        const assetId = validateLibraryAssetIdParam(req.params.assetId);
+        const { scope } = validateLibraryScopeQuery(req.query);
+        const record = await engineManager.getLibraryAsset(assetId, scope);
+        if (!record) {
+          res.status(404).json({
+            error: {
+              code: 'INVALID_INPUT',
+              messageAr: 'الأصل غير موجود ضمن هذا النطاق.',
+              messageEn: 'Asset not found within the specified scope.',
+              retryable: false,
+            },
+          });
+          return;
+        }
+        res.json({
+          asset: record.metadata,
+          chunksCount: record.chunks.length,
+        });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.delete(
+    '/library/assets/:assetId',
+    enforceRateLimit(chatLimiter),
+    async (req: Request, res: Response) => {
+      try {
+        const assetId = validateLibraryAssetIdParam(req.params.assetId);
+        const { scope } = validateLibraryScopeQuery(req.query);
+        const deleted = await engineManager.deleteLibraryAsset(assetId, scope);
+        res.json({ deleted });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/library/search',
+    enforceRateLimit(readLimiter),
+    async (req: Request, res: Response) => {
+      try {
+        const validated = validateLibrarySearchBody(req.body);
+        const results = await engineManager.searchLibraryChunks(validated.query, {
+          scope: validated.scope,
+          assetIds: validated.assetIds,
+          limit: validated.limit,
+        });
+        res.json({ results });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.get(
+    '/context/digest',
+    enforceRateLimit(readLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const validated = validateContextDigestQuery(req.query);
+        const digest = engineManager.getSessionDigest(validated);
+        res.json({ digest });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.delete(
+    '/context/digest',
+    enforceRateLimit(chatLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const validated = validateContextDigestQuery(req.query);
+        const deleted = engineManager.deleteSessionDigest(validated);
+        res.json({ deleted });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
   router.get('/models', enforceRateLimit(readLimiter), (_req: Request, res: Response) => {
     res.json({
       models: engineManager.listModels(),
       providers: engineManager.modelManager.listProviders(),
     });
   });
+
+  router.get(
+    '/gateway/capabilities',
+    enforceRateLimit(readLimiter),
+    (_req: Request, res: Response) => {
+      res.json(engineManager.getGatewayCapabilities());
+    }
+  );
+
+  router.post(
+    '/gateway/route-preview',
+    enforceRateLimit(readLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const validated = validateGatewayRoutePreviewBody(req.body);
+        const decision = engineManager.previewGatewayRoute(validated);
+        res.json({ decision });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
 
   router.post(
     '/search',
@@ -325,10 +532,134 @@ export function createEngineApiRouter(
   );
 
   router.get(
-    '/agent/logs',
+    '/agent/policy',
     enforceRateLimit(readLimiter),
     (_req: Request, res: Response) => {
-      res.json({ logs: actionGate.getLogs() });
+      res.json({ policy: actionGate.getPolicyCatalog() });
+    }
+  );
+
+  router.post(
+    '/agent/step/execute',
+    enforceRateLimit(chatLimiter),
+    async (req: Request, res: Response) => {
+      try {
+        const input = validateAgentStepExecuteRequestBody(req.body);
+        const result = await actionGate.executeStep(input, engineManager);
+        res.json(result);
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        devTelemetry?.recordError({
+          source: 'agent',
+          code: payload.code,
+          messageAr: payload.messageAr,
+          messageEn: payload.messageEn,
+        });
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/agent/step/reject',
+    enforceRateLimit(chatLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const input = validateAgentStepRejectRequestBody(req.body);
+        const result = actionGate.rejectStep(input);
+        res.json(result);
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        devTelemetry?.recordError({
+          source: 'agent',
+          code: payload.code,
+          messageAr: payload.messageAr,
+          messageEn: payload.messageEn,
+        });
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/agent/step/reissue',
+    enforceRateLimit(chatLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const input = validateAgentStepReissueRequestBody(req.body);
+        const result = actionGate.reissueStepToken(input);
+        res.json(result);
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        devTelemetry?.recordError({
+          source: 'agent',
+          code: payload.code,
+          messageAr: payload.messageAr,
+          messageEn: payload.messageEn,
+        });
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/agent/plan/cancel',
+    enforceRateLimit(chatLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const input = validateAgentPlanCancelRequestBody(req.body);
+        const result = actionGate.cancelPlan(input);
+        res.json(result);
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        devTelemetry?.recordError({
+          source: 'agent',
+          code: payload.code,
+          messageAr: payload.messageAr,
+          messageEn: payload.messageEn,
+        });
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.get(
+    '/agent/plans',
+    enforceRateLimit(readLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const scope = validateAgentScopeQuery(req.query);
+        res.json({ plans: actionGate.getPlans(scope) });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
+    }
+  );
+
+  router.get(
+    '/agent/logs',
+    enforceRateLimit(readLimiter),
+    (req: Request, res: Response) => {
+      try {
+        const scope = validateAgentScopeQuery(req.query);
+        res.json({ logs: actionGate.getLogs(scope) });
+      } catch (error) {
+        const payload = engineManager.errorHandler.handle(error);
+        res.status(engineManager.errorHandler.getHttpStatus(payload.code)).json({
+          error: payload,
+        });
+      }
     }
   );
 
@@ -478,10 +809,20 @@ export function createEngineApiRouter(
       res.flushHeaders?.();
 
       try {
+        let pendingRouteMeta: unknown = null;
         await engineManager.streamChat(
           validatedRequest,
           {
-            onStart: (meta) => writeSseEvent(res, 'start', meta),
+            onRouteMeta: (meta) => {
+              pendingRouteMeta = meta;
+            },
+            onStart: (meta) => {
+              writeSseEvent(res, 'start', meta);
+              if (pendingRouteMeta !== null) {
+                writeSseEvent(res, 'route_meta', pendingRouteMeta);
+                pendingRouteMeta = null;
+              }
+            },
             onDelta: (delta) => writeSseEvent(res, 'delta', { delta }),
             onDone: (result) => writeSseEvent(res, 'done', result),
           },

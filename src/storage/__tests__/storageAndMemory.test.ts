@@ -17,6 +17,7 @@ import {
   parseStoredConversations,
   saveStoredConversations,
 } from '../chatStorage';
+import { UI_COPY } from '../../constants/copy';
 import { createContinuityProject } from '../../core/continuity/continuityService';
 import { saveContinuityProjects } from '../continuityStorage';
 
@@ -162,4 +163,156 @@ test('Backup service exports valid envelope and rejects corrupt or malformed res
     JSON.stringify({ app: 'OTHER', schemaVersion: 1, data: {} })
   );
   assert.equal(wrongSchema.ok, false);
+});
+
+test('DROE greeting matches spec and developer conversations stay separate from legacy regular chats', () => {
+  assert.equal(
+    UI_COPY.welcomeTitle,
+    'أهلاً يا مطور! أنا دروي، جاهز نبدأ. ما الذي سنعمل عليه اليوم؟'
+  );
+
+  const parsed = parseStoredConversations(
+    JSON.stringify([
+      {
+        id: 'legacy-chat-1',
+        title: 'محادثة قديمة',
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            content: 'مرحباً',
+            direction: 'rtl',
+            timestamp: '10:00',
+          },
+        ],
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: 'dev-chat-1',
+        title: 'مراجعة معمارية DROE',
+        kind: 'developer',
+        projectId: 'proj-droe-1',
+        messages: [
+          {
+            id: 'm2',
+            role: 'user',
+            content: 'راجع مساحة المطور',
+            direction: 'rtl',
+            timestamp: '10:05',
+          },
+        ],
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+    ])
+  );
+
+  assert.equal(parsed.conversations.length, 2);
+  const regularChats = parsed.conversations.filter((c) => c.kind !== 'developer');
+  const developerChats = parsed.conversations.filter((c) => c.kind === 'developer');
+  assert.equal(regularChats.length, 1);
+  assert.equal(regularChats[0].id, 'legacy-chat-1');
+  assert.equal(developerChats.length, 1);
+  assert.equal(developerChats[0].id, 'dev-chat-1');
+  assert.equal(developerChats[0].projectId, 'proj-droe-1');
+
+  const envelope = buildDroeBackupEnvelope({
+    conversations: parsed.conversations,
+    continuityProjects: [],
+    longTermMemories: [],
+    creatorStudioItems: [],
+  });
+  const validated = validateDroeBackupJson(JSON.stringify(envelope));
+  assert.equal(validated.ok, true);
+  assert.equal(validated.summary?.conversationsCount, 2);
+  assert.equal(validated.envelope?.data.conversations[1].kind, 'developer');
+});
+
+test('Conversation pinned flag preserves legacy compatibility, rejects invalid values, isolates scopes, and survives backup round-trip', () => {
+  const parsed = parseStoredConversations(
+    JSON.stringify([
+      {
+        id: 'legacy-unpinned',
+        title: 'محادثة قديمة بدون تثبيت',
+        messages: [],
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: 'pinned-regular',
+        title: 'محادثة مثبتة',
+        pinned: true,
+        messages: [],
+        createdAt: 1500,
+        updatedAt: 2000,
+      },
+      {
+        id: 'invalid-pinned',
+        title: 'قيمة تثبيت غير صالحة',
+        pinned: 'yes',
+        messages: [],
+        createdAt: 1600,
+        updatedAt: 1600,
+      },
+      {
+        id: 'false-pinned',
+        title: 'غير مثبتة صراحة',
+        pinned: false,
+        messages: [],
+        createdAt: 1700,
+        updatedAt: 1700,
+      },
+      {
+        id: 'pinned-dev',
+        title: 'محادثة مطور مثبتة',
+        kind: 'developer',
+        pinned: true,
+        messages: [],
+        createdAt: 1800,
+        updatedAt: 2500,
+      },
+    ])
+  );
+
+  assert.equal(parsed.conversations.length, 5);
+  assert.equal(parsed.errorMessage, null);
+
+  const byId = new Map(parsed.conversations.map((c) => [c.id, c]));
+  assert.equal(byId.get('legacy-unpinned')?.pinned, undefined);
+  assert.equal(byId.get('pinned-regular')?.pinned, true);
+  assert.equal(byId.get('invalid-pinned')?.pinned, undefined);
+  assert.equal(byId.get('false-pinned')?.pinned, undefined);
+  assert.equal(byId.get('pinned-dev')?.pinned, true);
+
+  const regularPinned = parsed.conversations.filter(
+    (c) => c.kind !== 'developer' && c.pinned === true
+  );
+  const devPinned = parsed.conversations.filter(
+    (c) => c.kind === 'developer' && c.pinned === true
+  );
+  assert.deepEqual(
+    regularPinned.map((c) => c.id),
+    ['pinned-regular']
+  );
+  assert.deepEqual(
+    devPinned.map((c) => c.id),
+    ['pinned-dev']
+  );
+
+  const envelope = buildDroeBackupEnvelope({
+    conversations: parsed.conversations,
+    continuityProjects: [],
+    longTermMemories: [],
+    creatorStudioItems: [],
+  });
+  const restored = validateDroeBackupJson(JSON.stringify(envelope));
+  assert.equal(restored.ok, true);
+  const restoredById = new Map(
+    (restored.envelope?.data.conversations ?? []).map((c) => [c.id, c])
+  );
+  assert.equal(restoredById.get('pinned-regular')?.pinned, true);
+  assert.equal(restoredById.get('pinned-dev')?.pinned, true);
+  assert.equal(restoredById.get('legacy-unpinned')?.pinned, undefined);
+  assert.equal(restoredById.get('invalid-pinned')?.pinned, undefined);
 });

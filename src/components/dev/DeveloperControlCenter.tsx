@@ -47,6 +47,9 @@ interface DeveloperControlCenterProps {
   onCloseToChat: () => void;
   onOpenBackupTab: () => void;
   onRefreshEngineHealth: () => Promise<unknown>;
+  controlledSection?: DeveloperSectionId;
+  onControlledSectionChange?: (section: DeveloperSectionId) => void;
+  hideSectionNav?: boolean;
 }
 
 const SECTIONS: Array<{ id: DeveloperSectionId; label: string }> = [
@@ -91,8 +94,17 @@ export function DeveloperControlCenter({
   onCloseToChat,
   onOpenBackupTab,
   onRefreshEngineHealth,
+  controlledSection,
+  onControlledSectionChange,
+  hideSectionNav = false,
 }: DeveloperControlCenterProps) {
-  const [activeSection, setActiveSection] = useState<DeveloperSectionId>('overview');
+  const [internalSection, setInternalSection] =
+    useState<DeveloperSectionId>(controlledSection ?? 'overview');
+  const activeSection = controlledSection ?? internalSection;
+  const setActiveSection = (next: DeveloperSectionId) => {
+    setInternalSection(next);
+    onControlledSectionChange?.(next);
+  };
   const [isLoading, setIsLoading] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'info' | 'error'; text: string } | null>(
     null
@@ -512,50 +524,51 @@ export function DeveloperControlCenter({
 
       {/* Main Responsive Split: Section Navigation + Active Section Page */}
       <div className="flex flex-1 flex-col gap-4 lg:flex-row">
-        {/* Mobile Section Dropdown + Desktop Sidebar */}
-        <aside className="shrink-0 lg:w-64">
-          <div className="lg:hidden">
-            <label htmlFor="droe-dev-section-select" className="sr-only">
-              قسم لوحة المطور
-            </label>
-            <select
-              id="droe-dev-section-select"
-              value={activeSection}
-              onChange={(e) => setActiveSection(e.target.value as DeveloperSectionId)}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 dark:border-white/10 dark:bg-[#0e1422] dark:text-slate-100"
-            >
-              {SECTIONS.map((sec) => (
-                <option key={sec.id} value={sec.id}>
-                  {sec.label}
-                </option>
-              ))}
-            </select>
-          </div>
+        {!hideSectionNav && (
+          <aside className="shrink-0 lg:w-64">
+            <div className="lg:hidden">
+              <label htmlFor="droe-dev-section-select" className="sr-only">
+                قسم لوحة المطور
+              </label>
+              <select
+                id="droe-dev-section-select"
+                value={activeSection}
+                onChange={(e) => setActiveSection(e.target.value as DeveloperSectionId)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 dark:border-white/10 dark:bg-[#0e1422] dark:text-slate-100"
+              >
+                {SECTIONS.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <nav
-            aria-label="أقسام لوحة المطور"
-            className="hidden space-y-1 rounded-2xl border border-slate-200 bg-white/95 p-2 backdrop-blur-md dark:border-white/10 dark:bg-[#0e1422]/95 lg:block"
-          >
-            {SECTIONS.map((sec) => {
-              const active = activeSection === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => setActiveSection(sec.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex min-h-[38px] w-full items-center rounded-xl px-3 py-2 text-start text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-indigo-600 text-white dark:bg-indigo-500'
-                      : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {sec.label}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
+            <nav
+              aria-label="أقسام لوحة المطور"
+              className="hidden space-y-1 rounded-2xl border border-slate-200 bg-white/95 p-2 backdrop-blur-md dark:border-white/10 dark:bg-[#0e1422]/95 lg:block"
+            >
+              {SECTIONS.map((sec) => {
+                const active = activeSection === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => setActiveSection(sec.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex min-h-[38px] w-full items-center rounded-xl px-3 py-2 text-start text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-indigo-600 text-white dark:bg-indigo-500'
+                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {sec.label}
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        )}
 
         {/* Active Section Panel */}
         <div className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-white/95 p-4 backdrop-blur-md dark:border-white/10 dark:bg-[#0e1422]/95 sm:p-5">

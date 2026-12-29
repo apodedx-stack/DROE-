@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sanitizePublicMessage } from '../core/ErrorHandler.ts';
+import { writeFileAtomic } from '../server/dataDir.ts';
 
 export type LogCategory =
   | 'engine'
@@ -173,11 +174,9 @@ export class DevTelemetryService {
 
   private persistContinuityState(): void {
     try {
-      fs.mkdirSync(path.dirname(this.continuityFilePath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(
+      writeFileAtomic(
         this.continuityFilePath,
-        JSON.stringify(this.continuityState, null, 2),
-        { encoding: 'utf8', mode: 0o600 }
+        JSON.stringify(this.continuityState, null, 2)
       );
     } catch {
       // Non-fatal in read-only sandboxes; keeps in-memory state consistent

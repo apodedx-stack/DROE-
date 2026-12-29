@@ -1,7 +1,16 @@
 export const UI_COPY = {
   brandName: 'DROE',
-  welcomeTitle: 'أهلاً بك في DROE، كيف يمكنني مساعدتك اليوم؟',
-  welcomeHint: 'اكتب رسالتك باللغة العربية أو الإنجليزية للبدء.',
+  welcomeTitle: 'أهلاً يا مطور! أنا دروي، جاهز نبدأ. ما الذي سنعمل عليه اليوم؟',
+  welcomeHint: 'اكتب فكرتك أو سؤالك بالعربية أو الإنجليزية لنحلله معاً ونبدأ مباشرة.',
+  developerSpaceBadge: 'مساحة المطور الخاصة',
+  developerChatTab: 'محادثة المطور',
+  developerControlTab: 'لوحة التحكم المباشرة',
+  developerNewChat: 'محادثة تطوير جديدة',
+  developerChatsLabel: 'محادثات التطوير',
+  developerNoSavedChats: 'لا توجد محادثات تطوير محفوظة بعد.',
+  developerBackToChat: 'العودة للمحادثات العادية',
+  developerWelcomeHint:
+    'محادثة مستقلة لتطوير DROE مرتبطة بسياق المشروع وقراراته دون التأثير على محادثاتك العادية.',
   conversationsButton: 'المحادثات',
   workspaceButton: 'مساحة عملي',
   settingsButton: 'الإعدادات',

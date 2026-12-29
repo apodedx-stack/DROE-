@@ -1,11 +1,17 @@
 import { DroeEngineError } from '../core/ErrorHandler.ts';
 import type {
+  AssetKind,
+  AssetScope,
   EngineAttachmentContextItem,
   EngineChatHistoryItem,
+  EngineChatMode,
   EngineChatRequest,
   EngineMemoryContextItem,
   EngineProjectContext,
   EngineWebSourceItem,
+  PrivacyTier,
+  RoutingPreference,
+  TaskIntent,
 } from '../types.ts';
 
 export const ENGINE_INPUT_LIMITS = {
@@ -25,6 +31,114 @@ const SAFE_ID_REGEX = /^[a-zA-Z0-9._:-]+$/;
 const SAFE_MODEL_ID_REGEX =
   /^[a-zA-Z0-9][a-zA-Z0-9._:-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._:-]*)*$/;
 const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+const VALID_TASK_INTENTS: readonly TaskIntent[] = [
+  'chat',
+  'reasoning',
+  'coding',
+  'research',
+  'multimodal',
+  'studio',
+  'agent',
+];
+const VALID_ROUTING_PREFERENCES: readonly RoutingPreference[] = [
+  'local-first',
+  'free-first',
+  'quality-first',
+  'latency-first',
+];
+const VALID_PRIVACY_TIERS: readonly PrivacyTier[] = [
+  'local',
+  'self_hosted',
+  'external_api',
+];
+
+function parseOptionalTaskIntent(raw: unknown): TaskIntent | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput('قيمة taskIntent غير صالحة.', 'taskIntent must be a string.');
+  }
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (!(VALID_TASK_INTENTS as readonly string[]).includes(clean)) {
+    invalidInput(
+      `قيمة taskIntent غير مدعومة. المسموح: ${VALID_TASK_INTENTS.join(', ')}.`,
+      `Unsupported taskIntent value. Allowed: ${VALID_TASK_INTENTS.join(', ')}.`
+    );
+  }
+  return clean as TaskIntent;
+}
+
+function parseOptionalRoutingPreference(raw: unknown): RoutingPreference | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput(
+      'قيمة routingPreference غير صالحة.',
+      'routingPreference must be a string.'
+    );
+  }
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (!(VALID_ROUTING_PREFERENCES as readonly string[]).includes(clean)) {
+    invalidInput(
+      `قيمة routingPreference غير مدعومة. المسموح: ${VALID_ROUTING_PREFERENCES.join(', ')}.`,
+      `Unsupported routingPreference value. Allowed: ${VALID_ROUTING_PREFERENCES.join(', ')}.`
+    );
+  }
+  return clean as RoutingPreference;
+}
+
+function parseOptionalPrivacyTier(raw: unknown): PrivacyTier | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput(
+      'قيمة privacyBoundary غير صالحة.',
+      'privacyBoundary must be a string.'
+    );
+  }
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (!(VALID_PRIVACY_TIERS as readonly string[]).includes(clean)) {
+    invalidInput(
+      `قيمة privacyBoundary غير مدعومة. المسموح: ${VALID_PRIVACY_TIERS.join(', ')}.`,
+      `Unsupported privacyBoundary value. Allowed: ${VALID_PRIVACY_TIERS.join(', ')}.`
+    );
+  }
+  return clean as PrivacyTier;
+}
+
+function parseOptionalProviderId(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput('معرف المزود غير صالح.', 'providerId must be a string.');
+  }
+  const cleanProvider = raw.trim();
+  if (!cleanProvider) return undefined;
+  if (
+    cleanProvider.length > ENGINE_INPUT_LIMITS.maxIdentifierChars ||
+    !SAFE_ID_REGEX.test(cleanProvider)
+  ) {
+    invalidInput('معرف المزود غير صالح.', 'Invalid providerId format.');
+  }
+  return cleanProvider;
+}
+
+function parseOptionalModelId(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput('معرف النموذج غير صالح.', 'modelId must be a string.');
+  }
+  const cleanModel = raw.trim();
+  if (!cleanModel) return undefined;
+  if (
+    cleanModel.length > ENGINE_INPUT_LIMITS.maxIdentifierChars ||
+    cleanModel.includes('..') ||
+    !SAFE_MODEL_ID_REGEX.test(cleanModel)
+  ) {
+    invalidInput('معرف النموذج غير صالح.', 'Invalid modelId format.');
+  }
+  return cleanModel;
+}
 
 function invalidInput(messageAr: string, messageEn: string): never {
   throw new DroeEngineError({
@@ -426,19 +540,295 @@ export function validateChatStreamRequestBody(body: unknown): EngineChatRequest 
     maxTokens = Math.floor(body.maxTokens);
   }
 
+  let mode: EngineChatMode | undefined;
+  if (body.mode !== undefined) {
+    if (typeof body.mode !== 'string') {
+      invalidInput('قيمة mode غير صالحة.', 'mode must be a string.');
+    }
+    const cleanMode = body.mode.trim();
+    if (cleanMode) {
+      if (cleanMode !== 'default' && cleanMode !== 'developer') {
+        invalidInput(
+          'قيمة mode غير مدعومة. المسموح: default أو developer.',
+          'Unsupported mode value. Allowed: default or developer.'
+        );
+      }
+      mode = cleanMode;
+    }
+  }
+
+  const taskIntent = parseOptionalTaskIntent(body.taskIntent);
+  const routingPreference = parseOptionalRoutingPreference(body.routingPreference);
+  const privacyBoundary = parseOptionalPrivacyTier(body.privacyBoundary);
+  const assetIds = parseOptionalAssetIds(body.assetIds);
+
   return {
     conversationId,
     userId,
     message,
     history,
+    mode,
     projectContext: validateProjectContext(body.projectContext),
     memoryContext: validateMemoryContext(body.memoryContext),
     attachmentContexts: validateAttachmentContexts(body.attachmentContexts),
     webSources: validateWebSources(body.webSources),
     providerId,
     modelId,
+    taskIntent,
+    routingPreference,
+    privacyBoundary,
+    assetIds,
     temperature,
     maxTokens,
+  };
+}
+
+const VALID_ASSET_KINDS: readonly AssetKind[] = [
+  'file',
+  'image',
+  'audio',
+  'video',
+  'draft',
+  'report',
+];
+
+function parseOptionalAssetIds(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    invalidInput('قائمة assetIds يجب أن تكون مصفوفة.', 'assetIds must be an array.');
+  }
+  const result: string[] = [];
+  for (const item of raw.slice(0, 8)) {
+    if (typeof item !== 'string') {
+      invalidInput('معرف أصل غير صالح في assetIds.', 'Invalid assetId in assetIds.');
+    }
+    const clean = item.trim();
+    if (!clean) continue;
+    if (
+      clean.length > ENGINE_INPUT_LIMITS.maxConversationIdChars ||
+      clean.includes('..') ||
+      !SAFE_ID_REGEX.test(clean)
+    ) {
+      invalidInput('تنسيق assetId غير صالح.', 'Invalid assetId format.');
+    }
+    result.push(clean);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+function parseOptionalAssetKind(raw: unknown): AssetKind | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    invalidInput('قيمة kind غير صالحة.', 'kind must be a string.');
+  }
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (!(VALID_ASSET_KINDS as readonly string[]).includes(clean)) {
+    invalidInput(
+      `قيمة kind غير مدعومة. المسموح: ${VALID_ASSET_KINDS.join(', ')}.`,
+      `Unsupported kind value. Allowed: ${VALID_ASSET_KINDS.join(', ')}.`
+    );
+  }
+  return clean as AssetKind;
+}
+
+function parseLibraryScope(raw: Record<string, unknown>): AssetScope {
+  const userId =
+    assertCleanOptionalString(raw.userId, 'userId', ENGINE_INPUT_LIMITS.maxIdentifierChars) ??
+    'local-user';
+  if (!SAFE_ID_REGEX.test(userId)) {
+    invalidInput('تنسيق userId غير صالح.', 'Invalid userId format.');
+  }
+  let mode: EngineChatMode = 'default';
+  if (raw.mode !== undefined) {
+    if (raw.mode !== 'default' && raw.mode !== 'developer') {
+      invalidInput(
+        'قيمة mode غير مدعومة. المسموح: default أو developer.',
+        'Unsupported mode value. Allowed: default or developer.'
+      );
+    }
+    mode = raw.mode;
+  }
+  const projectId = assertCleanOptionalString(raw.projectId, 'projectId', 128);
+  if (projectId && !SAFE_ID_REGEX.test(projectId)) {
+    invalidInput('معرف المشروع غير صالح.', 'Invalid projectId format.');
+  }
+  return { userId, mode, ...(projectId ? { projectId } : {}) };
+}
+
+export function validateLibraryAssetUploadBody(body: unknown): {
+  filename: string;
+  mimeType?: string;
+  base64Content: string;
+  kind?: AssetKind;
+  scope: AssetScope;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب رفع الأصل غير صالحة.', 'Invalid library asset upload payload.');
+  }
+  const file = validateFileExtractRequestBody(body);
+  return {
+    ...file,
+    kind: parseOptionalAssetKind(body.kind),
+    scope: parseLibraryScope(body),
+  };
+}
+
+export function validateLibraryScopeQuery(query: unknown): {
+  scope: AssetScope;
+  kind?: AssetKind;
+  query?: string;
+  limit?: number;
+} {
+  const raw = isPlainObject(query) ? query : {};
+  const limitRaw = typeof raw.limit === 'string' ? Number.parseInt(raw.limit, 10) : raw.limit;
+  const limit =
+    typeof limitRaw === 'number' && Number.isFinite(limitRaw)
+      ? Math.max(1, Math.min(Math.floor(limitRaw), 200))
+      : undefined;
+  return {
+    scope: parseLibraryScope(raw),
+    kind: parseOptionalAssetKind(raw.kind),
+    query: assertCleanOptionalString(raw.query, 'query', 160),
+    limit,
+  };
+}
+
+export function validateLibraryAssetIdParam(rawId: unknown): string {
+  if (typeof rawId !== 'string') {
+    invalidInput('معرف الأصل مطلوب.', 'assetId parameter is required.');
+  }
+  const clean = rawId.trim();
+  if (
+    !clean ||
+    clean.length > ENGINE_INPUT_LIMITS.maxConversationIdChars ||
+    clean.includes('..') ||
+    !SAFE_ID_REGEX.test(clean)
+  ) {
+    invalidInput('معرف الأصل غير صالح.', 'Invalid assetId parameter.');
+  }
+  return clean;
+}
+
+export function validateLibrarySearchBody(body: unknown): {
+  query: string;
+  scope: AssetScope;
+  assetIds?: string[];
+  limit?: number;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب البحث في المكتبة غير صالحة.', 'Invalid library search payload.');
+  }
+  const query = assertCleanOptionalString(body.query, 'query', 300);
+  if (!query || query.length < 2) {
+    invalidInput(
+      'يجب إدخال عبارة بحث من حرفين على الأقل.',
+      'Search query must contain at least 2 characters.'
+    );
+  }
+  let limit: number | undefined;
+  if (body.limit !== undefined) {
+    if (typeof body.limit !== 'number' || !Number.isFinite(body.limit)) {
+      invalidInput('قيمة limit غير صالحة.', 'limit must be a number.');
+    }
+    limit = Math.max(1, Math.min(Math.floor(body.limit), 12));
+  }
+  return {
+    query,
+    scope: parseLibraryScope(body),
+    assetIds: parseOptionalAssetIds(body.assetIds),
+    limit,
+  };
+}
+
+export function validateContextDigestQuery(query: unknown): {
+  conversationId: string;
+  userId: string;
+  projectId?: string;
+  mode: EngineChatMode;
+} {
+  if (!isPlainObject(query)) {
+    invalidInput('معاملات ملخص الجلسة مطلوبة.', 'Digest query parameters are required.');
+  }
+  const conversationId = assertCleanOptionalString(
+    query.conversationId,
+    'conversationId',
+    ENGINE_INPUT_LIMITS.maxConversationIdChars
+  );
+  if (!conversationId || !SAFE_ID_REGEX.test(conversationId)) {
+    invalidInput('معرف المحادثة conversationId غير صالح.', 'Invalid conversationId.');
+  }
+  const scope = parseLibraryScope(query);
+  return {
+    conversationId,
+    userId: scope.userId,
+    projectId: scope.projectId,
+    mode: scope.mode,
+  };
+}
+
+export function validateGatewayRoutePreviewBody(body: unknown): {
+  message: string;
+  mode?: EngineChatMode;
+  requestedIntent?: TaskIntent;
+  attachmentContexts?: EngineAttachmentContextItem[];
+  webSources?: EngineWebSourceItem[];
+  requestedProviderId?: string;
+  requestedModelId?: string;
+  routingPreference?: RoutingPreference;
+  privacyBoundary?: PrivacyTier;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput(
+      'صيغة طلب معاينة التوجيه غير صالحة.',
+      'Invalid gateway route-preview payload.'
+    );
+  }
+
+  if (typeof body.message !== 'string' || CONTROL_CHARS_REGEX.test(body.message)) {
+    invalidInput(
+      'يجب أن يكون نص الرسالة سلسلة نصية صالحة.',
+      'Message must be a valid string.'
+    );
+  }
+  const message = body.message.trim();
+  if (!message) {
+    invalidInput('لا يمكن معاينة توجيه رسالة فارغة.', 'Message cannot be empty.');
+  }
+  if (message.length > ENGINE_INPUT_LIMITS.maxMessageChars) {
+    invalidInput(
+      `الرسالة أطول من الحد المسموح (${ENGINE_INPUT_LIMITS.maxMessageChars} حرف).`,
+      `Message exceeds maximum length (${ENGINE_INPUT_LIMITS.maxMessageChars} characters).`
+    );
+  }
+
+  let mode: EngineChatMode | undefined;
+  if (body.mode !== undefined) {
+    if (typeof body.mode !== 'string') {
+      invalidInput('قيمة mode غير صالحة.', 'mode must be a string.');
+    }
+    const cleanMode = body.mode.trim();
+    if (cleanMode) {
+      if (cleanMode !== 'default' && cleanMode !== 'developer') {
+        invalidInput(
+          'قيمة mode غير مدعومة. المسموح: default أو developer.',
+          'Unsupported mode value. Allowed: default or developer.'
+        );
+      }
+      mode = cleanMode;
+    }
+  }
+
+  return {
+    message,
+    mode,
+    requestedIntent: parseOptionalTaskIntent(body.taskIntent),
+    attachmentContexts: validateAttachmentContexts(body.attachmentContexts),
+    webSources: validateWebSources(body.webSources),
+    requestedProviderId: parseOptionalProviderId(body.providerId),
+    requestedModelId: parseOptionalModelId(body.modelId),
+    routingPreference: parseOptionalRoutingPreference(body.routingPreference),
+    privacyBoundary: parseOptionalPrivacyTier(body.privacyBoundary),
   };
 }
 
@@ -489,13 +879,50 @@ export function validateWebSearchRequestBody(body: unknown): {
   return { query, limit };
 }
 
+function parseAgentScope(rawMode: unknown, rawConversationId: unknown): {
+  mode: 'default' | 'developer';
+  conversationId: string;
+} {
+  if (rawMode !== 'default' && rawMode !== 'developer') {
+    invalidInput(
+      'يجب تحديد mode صالح (default أو developer).',
+      'Valid mode (default or developer) is required.'
+    );
+  }
+  const conversationId = assertCleanOptionalString(
+    rawConversationId,
+    'conversationId',
+    128
+  );
+  if (!conversationId || !SAFE_ID_REGEX.test(conversationId)) {
+    invalidInput(
+      'معرف المحادثة conversationId مطلوب وغير صالح.',
+      'Valid conversationId is required.'
+    );
+  }
+  return { mode: rawMode, conversationId };
+}
+
+export function validateAgentScopeQuery(query: unknown): {
+  mode: 'default' | 'developer';
+  conversationId: string;
+} {
+  if (!isPlainObject(query)) {
+    invalidInput('معاملات النطاق مطلوبة.', 'Scope query parameters are required.');
+  }
+  return parseAgentScope(query.mode, query.conversationId);
+}
+
 export function validateAgentPlanRequestBody(body: unknown): {
   goal: string;
   projectId?: string;
+  mode: 'default' | 'developer';
+  conversationId: string;
 } {
   if (!isPlainObject(body)) {
     invalidInput('صيغة طلب خطة الوكيل غير صالحة.', 'Invalid agent plan payload.');
   }
+  const scope = parseAgentScope(body.mode, body.conversationId);
   const goal = assertCleanOptionalString(body.goal, 'goal', 600);
   if (!goal || goal.length < 3) {
     invalidInput('هدف المهمة مطلوب (3 أحرف على الأقل).', 'Goal is required (min 3 chars).');
@@ -504,11 +931,13 @@ export function validateAgentPlanRequestBody(body: unknown): {
   if (projectId && !SAFE_ID_REGEX.test(projectId)) {
     invalidInput('معرف المشروع غير صالح.', 'Invalid projectId.');
   }
-  return { goal, projectId };
+  return { goal, projectId, ...scope };
 }
 
 export function validateAgentExecuteRequestBody(body: unknown): {
   planId: string;
+  mode?: 'default' | 'developer';
+  conversationId?: string;
   approvalToken?: string;
   approved?: boolean;
 } {
@@ -519,10 +948,115 @@ export function validateAgentExecuteRequestBody(body: unknown): {
   if (!planId || !SAFE_ID_REGEX.test(planId)) {
     invalidInput('معرف الخطة planId غير صالح.', 'Invalid planId.');
   }
+  const mode =
+    body.mode === 'developer' ? 'developer' : body.mode === 'default' ? 'default' : undefined;
+  const conversationId = assertCleanOptionalString(
+    body.conversationId,
+    'conversationId',
+    128
+  );
+  if (conversationId && !SAFE_ID_REGEX.test(conversationId)) {
+    invalidInput('معرف المحادثة conversationId غير صالح.', 'Invalid conversationId.');
+  }
   const approvalToken =
-    typeof body.approvalToken === 'string' ? body.approvalToken.trim() : undefined;
+    typeof body.approvalToken === 'string'
+      ? body.approvalToken.trim().slice(0, 128)
+      : undefined;
   const approved = body.approved === true;
-  return { planId, approvalToken, approved };
+  return { planId, mode, conversationId, approvalToken, approved };
+}
+
+export function validateAgentStepExecuteRequestBody(body: unknown): {
+  planId: string;
+  stepId: string;
+  mode: 'default' | 'developer';
+  conversationId: string;
+  approvalToken?: string;
+  approved?: boolean;
+  extraConfirmed?: boolean;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب تنفيذ الخطوة غير صالحة.', 'Invalid agent step execute payload.');
+  }
+  const scope = parseAgentScope(body.mode, body.conversationId);
+  const planId = assertCleanOptionalString(body.planId, 'planId', 80);
+  if (!planId || !SAFE_ID_REGEX.test(planId)) {
+    invalidInput('معرف الخطة planId غير صالح.', 'Invalid planId.');
+  }
+  const stepId = assertCleanOptionalString(body.stepId, 'stepId', 80);
+  if (!stepId || !SAFE_ID_REGEX.test(stepId)) {
+    invalidInput('معرف الخطوة stepId غير صالح.', 'Invalid stepId.');
+  }
+  const approvalToken =
+    typeof body.approvalToken === 'string'
+      ? body.approvalToken.trim().slice(0, 128)
+      : undefined;
+  const approved =
+    typeof body.approved === 'boolean' ? body.approved : undefined;
+  const extraConfirmed = body.extraConfirmed === true;
+  return { planId, stepId, ...scope, approvalToken, approved, extraConfirmed };
+}
+
+export function validateAgentStepRejectRequestBody(body: unknown): {
+  planId: string;
+  stepId: string;
+  mode: 'default' | 'developer';
+  conversationId: string;
+  reason?: string;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب رفض الخطوة غير صالحة.', 'Invalid agent step reject payload.');
+  }
+  const scope = parseAgentScope(body.mode, body.conversationId);
+  const planId = assertCleanOptionalString(body.planId, 'planId', 80);
+  if (!planId || !SAFE_ID_REGEX.test(planId)) {
+    invalidInput('معرف الخطة planId غير صالح.', 'Invalid planId.');
+  }
+  const stepId = assertCleanOptionalString(body.stepId, 'stepId', 80);
+  if (!stepId || !SAFE_ID_REGEX.test(stepId)) {
+    invalidInput('معرف الخطوة stepId غير صالح.', 'Invalid stepId.');
+  }
+  const reason = assertCleanOptionalString(body.reason, 'reason', 240);
+  return { planId, stepId, ...scope, reason };
+}
+
+export function validateAgentStepReissueRequestBody(body: unknown): {
+  planId: string;
+  stepId: string;
+  mode: 'default' | 'developer';
+  conversationId: string;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب إعادة إصدار رمز الموافقة غير صالحة.', 'Invalid agent step reissue payload.');
+  }
+  const scope = parseAgentScope(body.mode, body.conversationId);
+  const planId = assertCleanOptionalString(body.planId, 'planId', 80);
+  if (!planId || !SAFE_ID_REGEX.test(planId)) {
+    invalidInput('معرف الخطة planId غير صالح.', 'Invalid planId.');
+  }
+  const stepId = assertCleanOptionalString(body.stepId, 'stepId', 80);
+  if (!stepId || !SAFE_ID_REGEX.test(stepId)) {
+    invalidInput('معرف الخطوة stepId غير صالح.', 'Invalid stepId.');
+  }
+  return { planId, stepId, ...scope };
+}
+
+export function validateAgentPlanCancelRequestBody(body: unknown): {
+  planId: string;
+  mode: 'default' | 'developer';
+  conversationId: string;
+  reason?: string;
+} {
+  if (!isPlainObject(body)) {
+    invalidInput('صيغة طلب إلغاء الخطة غير صالحة.', 'Invalid agent plan cancel payload.');
+  }
+  const scope = parseAgentScope(body.mode, body.conversationId);
+  const planId = assertCleanOptionalString(body.planId, 'planId', 80);
+  if (!planId || !SAFE_ID_REGEX.test(planId)) {
+    invalidInput('معرف الخطة planId غير صالح.', 'Invalid planId.');
+  }
+  const reason = assertCleanOptionalString(body.reason, 'reason', 240);
+  return { planId, ...scope, reason };
 }
 
 export function validateStudioGenerateRequestBody(body: unknown): {

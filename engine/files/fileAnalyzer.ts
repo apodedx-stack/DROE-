@@ -95,13 +95,16 @@ function isPeExecutable(buffer: Buffer): boolean {
   return hasMagicBytes(buffer, [0x4d, 0x5a]) || hasMagicBytes(buffer, [0x7f, 0x45, 0x4c, 0x46]);
 }
 
-function clipText(raw: string): { text: string; truncated: boolean } {
+function clipText(
+  raw: string,
+  maxChars: number = FILE_ANALYZER_LIMITS.maxExtractedChars
+): { text: string; truncated: boolean } {
   const normalized = raw.replace(/\u0000/g, '').trim();
-  if (normalized.length <= FILE_ANALYZER_LIMITS.maxExtractedChars) {
+  if (normalized.length <= maxChars) {
     return { text: normalized, truncated: false };
   }
   return {
-    text: normalized.slice(0, FILE_ANALYZER_LIMITS.maxExtractedChars).trimEnd(),
+    text: normalized.slice(0, maxChars).trimEnd(),
     truncated: true,
   };
 }
@@ -110,7 +113,14 @@ export async function analyzeUploadedBuffer(input: {
   filename: string;
   mimeType?: string;
   base64Content: string;
+  maxExtractedChars?: number;
 }): Promise<ExtractedAttachmentResult> {
+  const maxChars =
+    typeof input.maxExtractedChars === 'number' &&
+    Number.isFinite(input.maxExtractedChars) &&
+    input.maxExtractedChars > 0
+      ? Math.min(Math.floor(input.maxExtractedChars), 400_000)
+      : FILE_ANALYZER_LIMITS.maxExtractedChars;
   const filename = sanitizeFilename(input.filename);
   const ext = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
 
@@ -195,7 +205,7 @@ export async function analyzeUploadedBuffer(input: {
       const rawText = Array.isArray(extracted.text)
         ? extracted.text.join('\n')
         : String(extracted.text ?? '');
-      const clipped = clipText(rawText);
+      const clipped = clipText(rawText, maxChars);
       if (!clipped.text) {
         warnings.push('قد يكون ملف PDF مصوراً (Scan) بدون طبقة نصية قابلة للاستخراج.');
       }
@@ -229,7 +239,7 @@ export async function analyzeUploadedBuffer(input: {
     }
     try {
       const result = await mammoth.extractRawText({ buffer });
-      const clipped = clipText(result.value ?? '');
+      const clipped = clipText(result.value ?? '', maxChars);
       return {
         filename,
         fileType: 'docx',
@@ -266,7 +276,7 @@ export async function analyzeUploadedBuffer(input: {
           lines.push(`[ورقة: ${sheetName}]\n${csv.trim()}`);
         }
       }
-      const clipped = clipText(lines.join('\n\n'));
+      const clipped = clipText(lines.join('\n\n'), maxChars);
       return {
         filename,
         fileType: 'xlsx',
@@ -303,7 +313,7 @@ export async function analyzeUploadedBuffer(input: {
     }
 
     const decoded = buffer.toString('utf8');
-    const clipped = clipText(decoded);
+    const clipped = clipText(decoded, maxChars);
     return {
       filename,
       fileType: ext === 'csv' ? 'csv' : 'text',

@@ -218,10 +218,16 @@ export async function generateMediaAsset(input: {
     };
   }
   if (firstItem?.b64_json) {
+    const mimeType =
+      input.kind === 'video'
+        ? 'video/mp4'
+        : input.kind === 'audio'
+          ? 'audio/mpeg'
+          : 'image/png';
     return {
-      kind: 'image',
-      mimeType: 'image/png',
-      dataUrl: `data:image/png;base64,${firstItem.b64_json}`,
+      kind: input.kind,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${firstItem.b64_json}`,
       providerLabel: endpoint.hostname,
     };
   }

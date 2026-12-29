@@ -57,6 +57,24 @@ function loadLinkedChatProjectId(projects: ContinuityProject[]): string | null {
   }
 }
 
+function loadDeveloperProjectId(projects: ContinuityProject[]): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(
+      APP_CONFIG.storageKeys.developerContinuityProjectId
+    );
+    if (raw && projects.some((p) => p.id === raw && p.status !== 'archived')) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage restriction gracefully
+  }
+  const existingDroe = projects.find(
+    (p) => p.status !== 'archived' && /\bdroe\b/i.test(p.name)
+  );
+  return existingDroe?.id ?? null;
+}
+
 export function useContinuity() {
   const initialLoad = useMemo(() => loadContinuityProjects(), []);
   const [projects, setProjects] = useState<ContinuityProject[]>(initialLoad.projects);
@@ -67,6 +85,9 @@ export function useContinuity() {
   });
   const [linkedChatProjectId, setLinkedChatProjectId] = useState<string | null>(() =>
     loadLinkedChatProjectId(initialLoad.projects)
+  );
+  const [developerProjectId, setDeveloperProjectId] = useState<string | null>(() =>
+    loadDeveloperProjectId(initialLoad.projects)
   );
   const [hasCompletedWelcome, setHasCompletedWelcome] = useState<boolean>(() =>
     loadContinuityWelcomeCompleted()
@@ -94,6 +115,24 @@ export function useContinuity() {
     }
   }, [linkedChatProjectId]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (developerProjectId) {
+        window.localStorage.setItem(
+          APP_CONFIG.storageKeys.developerContinuityProjectId,
+          developerProjectId
+        );
+      } else {
+        window.localStorage.removeItem(
+          APP_CONFIG.storageKeys.developerContinuityProjectId
+        );
+      }
+    } catch {
+      // Ignore private-mode storage limitations cleanly
+    }
+  }, [developerProjectId]);
+
   const activeProject = useMemo(
     () => projects.find((project) => project.id === activeProjectId) ?? null,
     [projects, activeProjectId]
@@ -103,6 +142,55 @@ export function useContinuity() {
     () => projects.find((project) => project.id === linkedChatProjectId) ?? null,
     [projects, linkedChatProjectId]
   );
+
+  const developerProject = useMemo(
+    () =>
+      projects.find(
+        (project) => project.id === developerProjectId && project.status !== 'archived'
+      ) ?? null,
+    [projects, developerProjectId]
+  );
+
+  const ensureDeveloperProject = useCallback((): ContinuityProject | null => {
+    const existing = projects.find(
+      (p) =>
+        p.status !== 'archived' &&
+        (p.id === developerProjectId || /\bdroe\b/i.test(p.name))
+    );
+    if (existing) {
+      if (existing.id !== developerProjectId) {
+        setDeveloperProjectId(existing.id);
+      }
+      return existing;
+    }
+
+    try {
+      const created = createContinuityProject({
+        name: 'تطوير DROE',
+        mainGoal:
+          'تطوير DROE كمساعد شخصي للمطور قابل للتوسع لاحقاً إلى تطبيق Android أصلي مستقل مع الحفاظ على محرك Gemini وقابلية استبداله.',
+        lastDocumentedStage:
+          'تفعيل شخصية دروي، ربط محرك Gemini عبر الخادم السحابي، وتأسيس مساحة المطور المستقلة.',
+        nextStep: 'مراجعة ميزات مساحة المطور ثم التخطيط للمرحلة التالية.',
+      });
+      const nextProjects = [created, ...projects];
+      const saved = saveContinuityProjects(nextProjects);
+      if (!saved.ok) {
+        setStorageError(saved.errorMessage);
+        return null;
+      }
+      setStorageError(null);
+      setProjects(nextProjects);
+      setDeveloperProjectId(created.id);
+      return created;
+    } catch {
+      return null;
+    }
+  }, [projects, developerProjectId]);
+
+  const linkProjectToDeveloper = useCallback((projectId: string | null) => {
+    setDeveloperProjectId(projectId);
+  }, []);
 
   const mutateProject = useCallback(
     (
@@ -458,6 +546,9 @@ export function useContinuity() {
     activeProjectId,
     linkedChatProject,
     linkedChatProjectId,
+    developerProject,
+    developerProjectId,
+    ensureDeveloperProject,
     hasCompletedWelcome,
     storageError,
     noticeMessage,
@@ -468,6 +559,7 @@ export function useContinuity() {
     openProject,
     closeProject,
     linkProjectToChat,
+    linkProjectToDeveloper,
     updateProjectMetadata,
     archiveProject,
     restoreProject,
